@@ -8,8 +8,12 @@ screen -t Sinistra_metrology bash -c "cd ~/pyxis/servers/coarse_metrology; ~/pyx
 screen -t InjectionCamera bash -c "cd ~/pyxis/servers/fiber_injection; ~/pyxis/flush_FLIR.sh Y3N11029 2 'bin/FiberInjectionServer config/NavisFiberInjection.toml'; exec bash"
 screen -t ScienceCamera bash -c "cd ~/pyxis/servers/science_camera; bin/SciCamServer config/NavisScienceCamera.toml; exec bash"
 screen -t PlateSolver bash -c "cd ~/pyxis/servers/plate_solver; python3 run_plate_solver.py Navis_astrometry.toml; exec bash"
-screen -t Auxillary bash -c "cd ~/pyxis/servers/chief_actuator_control; cat ~/pyxis/screen_configs/pw | sudo -S -u pyxisuser2 bin/ChiefAuxServer config/NavisAuxConfig.toml; exec bash"
-screen -t Robot bash -c "cd ~/pyxis/servers/robot_controller; cat ~/pyxis/screen_configs/pw | sudo -S -u pyxisuser2 bin/robot_driver config/NavisRobotControl.toml; exec bash"
+# 2026-12-08: the two Teensy servers run as pyxisuser (no sudo, no password file). They used to run as
+# pyxisuser2 to dodge the old Teensy/Spinnaker device-file conflict (00-teensy.rules); that rule is not
+# installed on this Navis and no Teensy reset by Spinnaker has been seen. If the Teensy drops out whenever
+# a FLIR camera connects, reinstate the rule and the pyxisuser2 user here.
+screen -t Auxillary bash -c "cd ~/pyxis/servers/chief_actuator_control; bin/ChiefAuxServer config/NavisAuxConfig.toml; exec bash"
+screen -t Robot bash -c "cd ~/pyxis/servers/robot_controller; bin/robot_driver config/NavisRobotControl.toml; exec bash"
 screen -t Target bash -c "cd ~/pyxis/servers/target_server; bin/TargetServer config/NavisTargetConfig.toml; exec bash"
 screen -t FSM bash -c "cd ~/pyxis/gui; ~/miniconda3/bin/python fsm.py; exec bash"
 screen -t Shell bash -c "cd ~/pyxis/servers; exec bash"
