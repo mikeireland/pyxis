@@ -112,6 +112,8 @@ class FLIRCamera {
            OUTPUTS:
                 0 on regular exit
                 1 on callback exit
+                3 if the camera stopped delivering frames and restarting the acquisition did not help
+                4 if Spinnaker reported an error while grabbing
         */
         int GrabFrames(unsigned long num_frames, unsigned long start_index, int (*f)(unsigned short*));
 

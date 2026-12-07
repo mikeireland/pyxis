@@ -278,6 +278,31 @@ void FLIRCamera::DeinitCamera(){
 
 
 
+#ifdef PYXIS_TEST_STALL
+#include <unistd.h>
+/* TEST BUILDS ONLY (make CFLAGS+=-DPYXIS_TEST_STALL=<n>): pretend that the camera stops delivering
+   frames after every <n> good frames, in turn for 3 timeouts (an acquisition restart cures it),
+   for 12 timeouts (only re-initialising the camera cures it) and for 30 timeouts (with a YKUSH port
+   known: not even that, so the USB power is cycled). Returns true for a faked timeout. */
+static bool fake_stall(uint64_t timeout_ms){
+    static long frames_seen = 0;
+    static int fake_left = 0;
+    static int episode = 0;
+    if (fake_left > 0){
+        fake_left--;
+        usleep(timeout_ms*1000);
+        return true;
+    }
+    frames_seen++;
+    if (frames_seen % PYXIS_TEST_STALL == 0){
+        episode++;
+        fake_left = (episode % 3 == 1) ? 3 : (episode % 3 == 2) ? 12 : 30;
+        cout << "TEST BUILD: faking a stall of " << fake_left << " timeouts" << endl;
+    }
+    return false;
+}
+#endif
+
 /* Function to take a number of images with a camera and optionally work on them.
    INPUTS:
       num_frames - number of images to take
@@ -288,6 +313,8 @@ void FLIRCamera::DeinitCamera(){
    OUTPUTS:
         0 on regular exit
         1 on callback exit
+        3 if the camera stopped delivering frames and restarting the acquisition did not help
+        4 if Spinnaker reported an error while grabbing
 */
 int FLIRCamera::GrabFrames(unsigned long num_frames, unsigned long start_index, int (*f)(unsigned short*)) {
     int main_result = 0;
@@ -313,14 +340,30 @@ int FLIRCamera::GrabFrames(unsigned long num_frames, unsigned long start_index, 
         // (e.g. the Spinnaker multi-camera problem in the TODO log) used to hang this thread,
         // and with it Stop, Disconnect and Reconfigure.
         const uint64_t grab_timeout_ms = (uint64_t)(exposure_time > 0 ? exposure_time : 0)/1000 + 2000;
+        // Local fix 2026-12-07 (evening): self-healing. A camera that stops delivering frames
+        // (the Spinnaker multi-camera problem in the TODO log) used to stay stuck until somebody
+        // pressed Stop and Start. Now, after restart_after timeouts in a row the acquisition is
+        // stopped and started again here; if max_restarts of those in a row bring no frame,
+        // return 3 and let the caller re-initialise the camera.
+        const int restart_after = 3;
+        const int max_restarts = 3;
+        int timeouts_in_a_row = 0;
+        int restarts_in_a_row = 0;
         for (unsigned int image_cnt = 0; image_cnt < num_frames; image_cnt++){
 
             // Retrive image
             ImagePtr ptr_result_image;
+            bool timed_out = false;
             try {
+#ifdef PYXIS_TEST_STALL
+                if (fake_stall(grab_timeout_ms)) timed_out = true; else
+#endif
                 ptr_result_image = pCam->GetNextImage(grab_timeout_ms);
             } catch (Spinnaker::Exception &e) {
                 if (e.GetError() != SPINNAKER_ERR_TIMEOUT) throw;
+                timed_out = true;
+            }
+            if (timed_out) {
                 cout << "No frame within " << grab_timeout_ms << " ms; still waiting" << endl;
                 if (GLOB_STOPPING == 1 || GLOB_CAM_STATUS != CAM_CONNECTED){
                     pthread_mutex_lock(&GLOB_FLAG_LOCK);
@@ -329,9 +372,25 @@ int FLIRCamera::GrabFrames(unsigned long num_frames, unsigned long start_index, 
                     main_result = 1;
                     break;
                 }
+                timeouts_in_a_row++;
+                if (timeouts_in_a_row >= restart_after){
+                    timeouts_in_a_row = 0;
+                    if (restarts_in_a_row >= max_restarts){
+                        cout << "Camera stalled: still no frame after " << max_restarts << " acquisition restarts" << endl;
+                        main_result = 3;
+                        break;
+                    }
+                    restarts_in_a_row++;
+                    cout << "Camera stalled: restarting the acquisition (try " << restarts_in_a_row << " of " << max_restarts << ")" << endl;
+                    pCam->EndAcquisition();
+                    pCam->BeginAcquisition();
+                }
                 image_cnt--; // this frame did not arrive: try again
                 continue;
             }
+            if (restarts_in_a_row > 0) cout << "Camera delivers frames again" << endl;
+            timeouts_in_a_row = 0;
+            restarts_in_a_row = 0;
 
             // Load current raw image data into an array
             unsigned short* data = (unsigned short*)ptr_result_image->GetData();
@@ -398,10 +457,13 @@ int FLIRCamera::GrabFrames(unsigned long num_frames, unsigned long start_index, 
         // returning 0, which made the caller start again at once, fail again, and never
         // look at the Stop flag.
         try { pCam->EndAcquisition(); } catch (Spinnaker::Exception &e2) { cout << "EndAcquisition: " << e2.what() << endl; }
+        // Local fix 2026-12-07 (evening): return 4 (or 1 if Stop was asked for) and let the caller
+        // decide: it looks whether the camera is still on the USB bus. See runFLIRCam.cpp.
+        bool stop_asked = (GLOB_STOPPING == 1 || GLOB_CAM_STATUS != CAM_CONNECTED);
         pthread_mutex_lock(&GLOB_FLAG_LOCK);
         GLOB_STOPPING = 0;
         pthread_mutex_unlock(&GLOB_FLAG_LOCK);
-        return 1;
+        return stop_asked ? 1 : 4;
     }
     return main_result;
 }

@@ -2,6 +2,8 @@
 #include <string>
 #include <fstream>
 #include <unistd.h>
+#include <cctype>
+#include <cstdio>
 #include <pthread.h>
 #include "globals.h"
 #include "FLIRcamServerFuncs.h"
@@ -286,26 +288,42 @@ string FLIRCameraServer::reconfigure_savedir(std::string savedir){
 string FLIRCameraServer::connectcam(){
 	string ret_msg;
 	if(GLOB_CAM_STATUS == CAM_DISCONNECTED){
-        // Set the camera status to connecting
-        pthread_mutex_lock(&GLOB_FLAG_LOCK);
-        GLOB_CAM_STATUS = CAM_CONNECTING;
-        pthread_mutex_unlock(&GLOB_FLAG_LOCK);
-		pthread_create(&GLOB_CAMTHREAD, NULL, runCam, NULL);
-        
-        // Wait until the camera is connected or has failed to connect
-        // (local fix 2026-12-07: at most 60 s, so a hung Spinnaker call can't freeze the server)
-        wait_while([]{ return GLOB_CAM_STATUS == CAM_CONNECTING; }, CONNECT_TIMEOUT_MS);
+        // Local fix 2026-12-07 (evening): try up to 3 times. After a camera's USB power has been
+        // cycled (Toggle USB Port) while this server kept running, the first connection always
+        // failed with "Camera is not communicating in U3V protocol" and the second one worked
+        // (measured 3 times out of 3, whatever the wait in between).
+        const int connect_tries = 3;
+        for (int attempt = 1; attempt <= connect_tries; attempt++){
+            // Set the camera status to connecting
+            pthread_mutex_lock(&GLOB_FLAG_LOCK);
+            GLOB_CAM_STATUS = CAM_CONNECTING;
+            pthread_mutex_unlock(&GLOB_FLAG_LOCK);
+            pthread_create(&GLOB_CAMTHREAD, NULL, runCam, NULL);
 
-        // If the camera is connected, set the status to connected
-        if (GLOB_CAM_STATUS == CAM_CONNECTED){
-            ret_msg = "Camera Connected";
-        } else if (GLOB_CAM_STATUS == CAM_DISCONNECTED){
-            // Join the thread to clean up
-            pthread_join(GLOB_CAMTHREAD, NULL);
-            ret_msg = "Camera Failed to Connect!";
-        } else if (GLOB_CAM_STATUS == CAM_CONNECTING){
-            ret_msg = "Camera still connecting after 60 s! Check the server log.";
-        } else ret_msg = "Invalid Camera Status!!!";
+            // Wait until the camera is connected or has failed to connect
+            // (local fix 2026-12-07: at most 60 s, so a hung Spinnaker call can't freeze the server)
+            wait_while([]{ return GLOB_CAM_STATUS == CAM_CONNECTING; }, CONNECT_TIMEOUT_MS);
+
+            // If the camera is connected, set the status to connected
+            if (GLOB_CAM_STATUS == CAM_CONNECTED){
+                ret_msg = "Camera Connected";
+                break;
+            } else if (GLOB_CAM_STATUS == CAM_DISCONNECTED){
+                // Join the thread to clean up
+                pthread_join(GLOB_CAMTHREAD, NULL);
+                ret_msg = "Camera Failed to Connect!";
+                if (attempt < connect_tries){
+                    cout << "Connecting failed: trying again (" << attempt + 1 << " of " << connect_tries << ")" << endl;
+                    sleep(1);
+                }
+            } else if (GLOB_CAM_STATUS == CAM_CONNECTING){
+                ret_msg = "Camera still connecting after 60 s! Check the server log.";
+                break;
+            } else {
+                ret_msg = "Invalid Camera Status!!!";
+                break;
+            }
+        }
 	} else{
 		ret_msg = "Camera Already Connecting/Connected!";
 	}
@@ -418,18 +436,73 @@ Inputs:
         "ykush -s YK*****" for USB2 or "ykush3 -s Y3N*****" for USB3
     port = string of which port number to toggle, i.e "1"
 */
+// Local fix 2026-12-07 (evening): run a command and return what it printed.
+static string run_and_capture(const string &cmd){
+    string out;
+    FILE *p = popen((cmd + " 2>&1").c_str(), "r");
+    if (p == NULL) return "could not run: " + cmd;
+    char buf[256];
+    while (fgets(buf, sizeof(buf), p) != NULL) out += buf;
+    pclose(p);
+    // keep it on one line for the reply
+    string flat;
+    for (char ch : out){
+        if (ch == '\n' || ch == '\r'){ if (!flat.empty() && flat.back() != ' ') flat += ' '; }
+        else flat += ch;
+    }
+    while (!flat.empty() && flat.back() == ' ') flat.pop_back();
+    return flat;
+}
+
+// Local fix 2026-12-07 (evening): this used to reply "Reset USB port" whatever happened, also when
+// the hub was not found (ykushcmd prints "Unable to open device" and still exits with 0). Now:
+//  - it first checks that a hub with that serial number is attached, and says so if not.
+//  - ykushcmd is then run directly. On Navis the udev rule 99-ykush.rules lets the server's user
+//    drive the hub, so no sudo and no password file are needed. Only if that cannot open the hub
+//    is the old sudo command tried.
+//  - the reply says what happened, and the port state is read back.
 string FLIRCameraServer::resetUSBPort(string hub, string port){
-    string ret_msg;
-    string sudo_command = "cat ~/pyxis/screen_configs/pw | sudo -S ykushcmd ";
-    string down_msg;
-    string up_msg;
-    down_msg = sudo_command + hub + " -d " + port;
-    system(down_msg.c_str());
-    up_msg = sudo_command + hub + " -u " + port;
+    // hub and port go into a shell command: allow only what a hub name / port number can contain
+    for (char ch : hub + port){
+        if (!(isalnum((unsigned char)ch) || ch == ' ' || ch == '-')){
+            return "USB port NOT reset: unexpected character in the hub or port name";
+        }
+    }
+    // Is a hub with this serial number attached at all? (Listing needs no special rights.)
+    size_t serial_at = hub.find("-s ");
+    if (serial_at != string::npos){
+        string type = hub.substr(0, hub.find(' '));
+        string serial = hub.substr(serial_at + 3);
+        if (serial.find(' ') != string::npos) serial = serial.substr(0, serial.find(' '));
+        string listed = run_and_capture("ykushcmd " + type + " -l");
+        if (serial == "" || listed.find(serial) == string::npos){
+            return "USB port NOT reset: no hub with serial number '" + serial + "' is attached (ykushcmd " + type
+                   + " -l says: " + listed + "). Check USB_hub in port_setup.toml.";
+        }
+    }
+    string plain_command = "ykushcmd " + hub;
+    string sudo_command = "cat ~/pyxis/screen_configs/pw | sudo -S ykushcmd " + hub;
+    string command = plain_command;
+
+    string down_out = run_and_capture(command + " -d " + port);
+    if (down_out.find("Unable to open") != string::npos){
+        command = sudo_command;
+        down_out = run_and_capture(command + " -d " + port);
+    }
+    if (down_out.find("Unable to open") != string::npos || down_out.find("could not run") != string::npos
+        || down_out.find("not found") != string::npos){
+        return "USB port NOT reset: no hub answers to '" + hub + "' (ykushcmd says: " + down_out + "). Check USB_hub in port_setup.toml.";
+    }
     usleep(500000);
-    system(up_msg.c_str());
-    ret_msg = "Reset USB port";
-    return ret_msg;
+    string up_out = run_and_capture(command + " -u " + port);
+    usleep(200000);
+    string state = run_and_capture(command + " -g " + port);
+    if (state.find("ON") == string::npos){
+        return "USB port switched off but NOT back on: hub '" + hub + "' port " + port + " (" + state + " " + up_out + ")";
+    }
+    // The camera needs about 4.5 s to come back on the USB bus after power-on (measured on Navis)
+    sleep(5);
+    return "Reset USB port: hub '" + hub + "' port " + port + " switched off and on again (" + state + "). Now press Connect.";
 }
 
 /* 
