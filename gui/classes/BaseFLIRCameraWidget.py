@@ -399,6 +399,7 @@ class BaseFLIRCameraWidget(RawWidget):
         self.Camera_button.setCheckable(True)
         self.Camera_button.setFixedWidth(200)
         self.Camera_button.clicked.connect(self.camera_feed)
+        self.stop_on_close(self.feed_window, self.Camera_button, "Start Feed") # X on the feed window stops the feed
         hbox.addWidget(self.Camera_button)
         self.sidePanel.addLayout(hbox)
 
@@ -456,7 +457,10 @@ class BaseFLIRCameraWidget(RawWidget):
             self.response_label.append(response)
             self.status_text = "Socket Connected"
             self.status_label.setText(self.status_text)
-            
+            # The parameter boxes start empty: fill them from the camera the first time it answers
+            if self.params_missing():
+                self.get_params(only_empty=True)
+
         else:
             self.response_label.append(response)
             self.status_light = "assets/red.svg"
@@ -464,26 +468,35 @@ class BaseFLIRCameraWidget(RawWidget):
             self.status_label.setText(self.status_text)
             self.svgWidget.load(self.status_light)
 
-    """ Request and update all configuration parameters """
-    def get_params(self):
+    """ The configuration boxes, in the order reconfigure_all needs them """
+    def param_edits(self):
+        return [self.width_edit, self.height_edit, self.xoffset_edit, self.yoffset_edit, self.expT_edit,
+                self.gain_edit, self.BL_edit, self.buffersize_edit, self.save_dir_line_edit]
+
+    """ True if any configuration box is empty """
+    def params_missing(self):
+        return any(not edit.text().strip() for edit in self.param_edits())
+
+    """ Request and update all configuration parameters. Returns True if the boxes were filled.
+        only_empty=True fills only empty boxes (Refresh overwrites all). """
+    def get_params(self, only_empty=False):
 
         if (self.socket.connected):
 
             response = self.socket.send_command("%s.getparams"%self.prefix)
 
-            if response.startswith("Error receiving response, connection lost"):
-                print(response)
-            else:
+            try:
                 response_dict = json.loads(response)
-                self.width_edit.setText(str(response_dict["width"]))
-                self.height_edit.setText(str(response_dict["height"]))
-                self.xoffset_edit.setText(str(response_dict["offsetX"]))
-                self.yoffset_edit.setText(str(response_dict["offsetY"]))
-                self.expT_edit.setText(str(response_dict["exptime"]))
-                self.gain_edit.setText(str(response_dict["gain"]))
-                self.BL_edit.setText(str(response_dict["blacklevel"]))
-                self.buffersize_edit.setText(str(response_dict["buffersize"]))
-                self.save_dir_line_edit.setText(str(response_dict["savedir"]))
+                keys = ["width", "height", "offsetX", "offsetY", "exptime", "gain", "blacklevel", "buffersize", "savedir"]
+                values = [str(response_dict[k]) for k in keys]
+                for edit, value in zip(self.param_edits(), values):
+                    if not (only_empty and edit.text().strip()): # only_empty: keep what the user typed
+                        edit.setText(value)
+                return True
+            except (ValueError, TypeError, KeyError):
+                # e.g. a timeout message instead of JSON
+                print("Could not read camera parameters: %s"%response)
+        return False
 
     """ Connect the camera function"""
     def connect_camera(self):
@@ -492,7 +505,7 @@ class BaseFLIRCameraWidget(RawWidget):
             self.Connect_button.setText("Disconnect")
             print("Camera is now Connected")
             # self.send_to_server("%s.connect"%self.prefix)
-            self.socket.send_command("%s.connect"%self.prefix, rcvtimeo=3000)
+            self.socket.send_command("%s.connect"%self.prefix, rcvtimeo=self.SLOW_TIMEOUT)
             time.sleep(2)
             self.get_params()
 
@@ -504,7 +517,7 @@ class BaseFLIRCameraWidget(RawWidget):
             self.Connect_button.setText("Connect")
             print("Disconnecting Camera")
             # self.send_to_server("%s.disconnect"%self.prefix)
-            self.socket.send_command("%s.disconnect"%self.prefix, rcvtimeo=3000)
+            self.socket.send_command("%s.disconnect"%self.prefix, rcvtimeo=self.SLOW_TIMEOUT)
 
     def toggle_USB(self):
         if self.Connect_button.isChecked():
@@ -518,21 +531,32 @@ class BaseFLIRCameraWidget(RawWidget):
         if self.Connect_button.isChecked():
             if self.run_button.isChecked():
                 print("Camera currently running!")
+                self.response_label.append("Camera currently running! Press Stop Camera before Reconfigure.")
             else:
+                # Fill any box left empty with the camera's current value, so only the edited boxes change
+                if self.params_missing():
+                    self.get_params(only_empty=True)
+                if self.params_missing():
+                    self.response_label.append("Reconfigure not sent: some parameter boxes are empty and the camera did not answer. Press Refresh.")
+                    return
                 response_dict = {}
-                response_dict["width"] = int(self.width_edit.text())
-                response_dict["height"] = int(self.height_edit.text())
-                response_dict["offsetX"] = int(self.xoffset_edit.text())
-                response_dict["offsetY"] = int(self.yoffset_edit.text())
-                response_dict["exptime"] = float(self.expT_edit.text())
-                response_dict["gain"] = float(self.gain_edit.text())
-                response_dict["blacklevel"] = float(self.BL_edit.text())
-                response_dict["buffersize"] = int(self.buffersize_edit.text())
+                try:
+                    response_dict["width"] = int(self.width_edit.text())
+                    response_dict["height"] = int(self.height_edit.text())
+                    response_dict["offsetX"] = int(self.xoffset_edit.text())
+                    response_dict["offsetY"] = int(self.yoffset_edit.text())
+                    response_dict["exptime"] = float(self.expT_edit.text())
+                    response_dict["gain"] = float(self.gain_edit.text())
+                    response_dict["blacklevel"] = float(self.BL_edit.text())
+                    response_dict["buffersize"] = int(self.buffersize_edit.text())
+                except ValueError as error:
+                    self.response_label.append("Reconfigure not sent: a parameter is not a number (%s)"%error)
+                    return
                 response_dict["savedir"] = self.save_dir_line_edit.text()
                 print("Reconfiguring Camera")
 
                 response_str = json.dumps(response_dict)
-                self.send_to_server("%s.reconfigure_all %s"%(self.prefix,response_str))
+                self.send_to_server("%s.reconfigure_all %s"%(self.prefix,response_str), rcvtimeo=self.SLOW_TIMEOUT)
 
         else:
             print("CAMERA NOT CONNECTED")
@@ -551,7 +575,7 @@ class BaseFLIRCameraWidget(RawWidget):
             else:
                 self.run_button.setText("Start Camera")
                 print("Stopping Camera")
-                self.send_to_server("%s.stop"%self.prefix)
+                self.send_to_server("%s.stop"%self.prefix, rcvtimeo=self.SLOW_TIMEOUT)
 
         else:
             self.run_button.setChecked(False)
@@ -559,6 +583,10 @@ class BaseFLIRCameraWidget(RawWidget):
 
     """ Start the feed """
     def camera_feed(self):
+        # Only one refresh loop: every click used to start another one (more and more frame requests)
+        if getattr(self, "_feed_loop_running", False):
+            return
+        self._feed_loop_running = True
         time.sleep(1)
         self.auto_feed_updater()
         return
@@ -611,7 +639,10 @@ class BaseFLIRCameraWidget(RawWidget):
             # Apply scaling transform
             img_data = self.feed_window.image_func(img_data)
             # Convert to QT and send to feed
-            qimg = QImage(img_data.data, data["Image"]["cols"], data["Image"]["rows"], QImage.Format_Grayscale8)
+            # Give Qt the row length: otherwise it assumes rows padded to 4 bytes, and odd widths
+            # (e.g. 250 px when binned) come out sheared with garbage at the bottom.
+            img_data = np.ascontiguousarray(img_data)
+            qimg = QImage(img_data.data, data["Image"]["cols"], data["Image"]["rows"], img_data.strides[0], QImage.Format_Grayscale8)
             self.feed_window.cam_feed.changePixmap(qimg)
         except Exception as e:
             print(f"Error processing image into 8 bit: {e}")

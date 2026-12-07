@@ -7,12 +7,39 @@ try:
     from PyQt5.QtWidgets import QWidget, QPushButton, QHBoxLayout, \
         QVBoxLayout, QLabel, QLineEdit, QTextEdit
     from PyQt5.QtSvg import QSvgWidget
+    from PyQt5.QtCore import QObject, QEvent
 except:
     print("Please install PyQt5.")
     raise UserWarning
 
 
+class _StopOnClose(QObject):
+    """Unchecks a Start Feed / plotter button when its window is closed with the X.
+    The feed timer re-shows the window on every tick while the button is checked,
+    so without this a closed feed window kept popping back up."""
+    def __init__(self, button, idle_text, parent=None):
+        super().__init__(parent)
+        self.button = button
+        self.idle_text = idle_text
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Close and self.button.isChecked():
+            self.button.setChecked(False)
+            self.button.setText(self.idle_text)
+        return False # let the window close as usual
+
+
 class RawWidget(QWidget):
+    # Reply timeout (ms) for commands the server answers only when done, e.g. camera
+    # connect/disconnect/stop/reconfigure. The default socket timeout is 1 s.
+    SLOW_TIMEOUT = 15000
+
+    def stop_on_close(self, window, button, idle_text):
+        """Closing window (X) unchecks button, which stops its feed/plot loop."""
+        watcher = _StopOnClose(button, idle_text, window)
+        window.installEventFilter(watcher)
+        window._stop_on_close = watcher
+
     def __init__(self, config, IP='127.0.0.1', parent=None):
 
         super(RawWidget,self).__init__(parent)
@@ -99,10 +126,11 @@ class RawWidget(QWidget):
     def command_enter(self):
         self.send_to_server(str(self.line_edit.text()))
 
-    """ Send a command to the server; don't need to parse response """
-    def send_to_server(self, text):
+    """ Send a command to the server; don't need to parse response.
+        rcvtimeo (ms) overrides the socket's default reply timeout for slow commands. """
+    def send_to_server(self, text, rcvtimeo=None):
         try:
-            response = self.socket.send_command(text)
+            response = self.socket.send_command(text, rcvtimeo=rcvtimeo)
         except:
             response = "*** Connection Error ***"
         if type(response)==str:

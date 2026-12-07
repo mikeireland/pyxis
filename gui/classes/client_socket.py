@@ -85,6 +85,9 @@ class ClientSocket:
 
         #Send a command to the client.
         try:
+            # Apply this command's receive timeout (the default TIMEOUT unless the caller asked
+            # for longer, e.g. camera connect/disconnect/stop, which can take several seconds).
+            self.client.RCVTIMEO = rcvtimeo
             self.client.send_string(command,zmq.NOBLOCK)
             self.log_command(command)
         except Exception as error:

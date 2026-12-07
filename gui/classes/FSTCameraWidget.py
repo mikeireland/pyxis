@@ -29,7 +29,7 @@ class FSTCameraWidget(BaseFLIRCameraWidget):
             else:
                 self.run_button.setText("Start Camera")
                 print("Stopping Camera")
-                self.send_to_server("%s.stop"%self.prefix)
+                self.send_to_server("%s.stop"%self.prefix, rcvtimeo=self.SLOW_TIMEOUT)
                 self.state_button.setChecked(False)
                 self.state_button.setText("Manual Mode")
         

@@ -510,12 +510,37 @@ class PyxisGui(QTabWidget):
             self.response_label.append(f"Error getting status: {str(e)}")
 
 
+class PyxisMainWindow(QWidget):
+    """Top-level window. Closing it stops every camera feed and quits the GUI.
+
+    Camera feed windows are separate top-level windows, and each feed timer calls
+    feed_window.show() on every tick, so without this the GUI process kept running
+    (and kept popping feed windows back up) after the main window was closed.
+    Only local GUI state is touched here: no command is sent to any server, so
+    cameras on the robots stay in whatever state they were in.
+    """
+    pyxis_app = None # Set once the PyxisGui tab widget exists
+
+    def closeEvent(self, event):
+        if self.pyxis_app is not None:
+            for tab_widgets in self.pyxis_app.sub_tab_widgets.values():
+                for widget in tab_widgets.values():
+                    camera_button = getattr(widget, "Camera_button", None)
+                    if camera_button is not None:
+                        camera_button.setChecked(False) # The next feed tick then stops instead of re-showing
+                    feed_window = getattr(widget, "feed_window", None)
+                    if feed_window is not None:
+                        feed_window.close()
+        event.accept()
+        QApplication.quit()
+
+
 # Start application
 app = QApplication(sys.argv[:1] + qt_args)
 app.setStyle("Fusion")
 apply_stylesheet(app, theme='dark_amber_JH.xml')  #Design file
 
-main = QWidget()
+main = PyxisMainWindow()
 main.resize(1200, 750)
 
 #Add logo
@@ -545,6 +570,7 @@ else:
 print(f"Connecting via {connection}")
 
 pyxis_app = PyxisGui(pyx_IPs=IP_dict, use_external=use_external)
+main.pyxis_app = pyxis_app
 
 vbox = QVBoxLayout(main)
 

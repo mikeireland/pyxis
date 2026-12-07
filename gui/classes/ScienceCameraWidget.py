@@ -31,8 +31,8 @@ class FeedLabel(QLabel):
         point = QPoint(0,0)
         scaledPix = self.pixmap.scaled(size, Qt.KeepAspectRatio, transformMode = Qt.FastTransformation)
         # start painting the label from left upper corner
-        point.setX((size.width() - scaledPix.width())/2)
-        point.setY((size.height() - scaledPix.height())/2)
+        point.setX(int((size.width() - scaledPix.width())/2)) # Qt needs ints here (as in BaseFLIRCameraWidget)
+        point.setY(int((size.height() - scaledPix.height())/2))
         painter.drawPixmap(point, scaledPix)
         x = point.x()
         y = point.y()
@@ -44,11 +44,11 @@ class FeedLabel(QLabel):
         gridSize_y = self.grid_spacing*height/self.dims.height()
         while y <= height+point.y():
             # draw horizontal lines
-            painter.drawLine(point.x(), y, width+point.x(), y)
+            painter.drawLine(point.x(), int(y), width+point.x(), int(y))
             y += gridSize_y
         while x <= width+point.x():
             # draw vertical lines
-            painter.drawLine(x, point.y(), x, height+point.y())
+            painter.drawLine(int(x), point.y(), int(x), height+point.y())
             x += gridSize_x
 
     def changePixmap(self, img):
@@ -91,8 +91,8 @@ class GDPlotLabel(QLabel):
         point = QPoint(0,0)
         scaledPix = self.pixmap.scaled(size, Qt.KeepAspectRatio, transformMode = Qt.FastTransformation)
         # start painting the label from left upper corner
-        point.setX((size.width() - scaledPix.width())/2)
-        point.setY((size.height() - scaledPix.height())/2)
+        point.setX(int((size.width() - scaledPix.width())/2)) # Qt needs ints here (as in BaseFLIRCameraWidget)
+        point.setY(int((size.height() - scaledPix.height())/2))
         painter.drawPixmap(point, scaledPix)
 
     def changePixmap(self, img):
@@ -486,6 +486,7 @@ class ScienceCameraWidget(RawWidget):
         self.Camera_button.setCheckable(True)
         self.Camera_button.setFixedWidth(200)
         self.Camera_button.clicked.connect(self.camera_feed)
+        self.stop_on_close(self.feed_window, self.Camera_button, "Start Feed") # X on the feed window stops the feed
         hbox.addWidget(self.Camera_button)
         self.sidePanel.addLayout(hbox)
 
@@ -497,6 +498,7 @@ class ScienceCameraWidget(RawWidget):
         self.GD_button.setCheckable(True)
         self.GD_button.setFixedWidth(200)
         self.GD_button.clicked.connect(self.plot_func)
+        self.stop_on_close(self.GD_window, self.GD_button, "Start GD plotter")
         hbox.addWidget(self.GD_button)
         self.sidePanel.addLayout(hbox)
         
@@ -508,6 +510,7 @@ class ScienceCameraWidget(RawWidget):
         self.plot_button.setCheckable(True)
         self.plot_button.setFixedWidth(200)
         self.plot_button.clicked.connect(self.plot_func)
+        self.stop_on_close(self.plot_window, self.plot_button, "Start General plotter")
         hbox.addWidget(self.plot_button)
         self.sidePanel.addLayout(hbox)
 
@@ -562,6 +565,9 @@ class ScienceCameraWidget(RawWidget):
             self.response_label.append(response)
             self.status_text = "Socket Connected"
             self.status_label.setText(self.status_text)
+            # The parameter boxes start empty: fill them from the camera the first time it answers
+            if self.params_missing():
+                self.get_params(only_empty=True)
             self.check_fringe_scan_mode()
 
         else:
@@ -572,26 +578,35 @@ class ScienceCameraWidget(RawWidget):
             self.svgWidget.load(self.status_light)
 
 
-    """ Ask to retrieve the camera's current configuration"""
-    def get_params(self):
+    """ The configuration boxes, in the order reconfigure_all needs them """
+    def param_edits(self):
+        return [self.width_edit, self.height_edit, self.xoffset_edit, self.yoffset_edit, self.expT_edit,
+                self.gain_edit, self.BL_edit, self.buffersize_edit, self.save_dir_line_edit]
+
+    """ True if any configuration box is empty """
+    def params_missing(self):
+        return any(not edit.text().strip() for edit in self.param_edits())
+
+    """ Ask to retrieve the camera's current configuration. Returns True if the boxes were filled.
+        only_empty=True fills only empty boxes (Refresh overwrites all). """
+    def get_params(self, only_empty=False):
 
         if (self.socket.connected):
 
             response = self.socket.send_command("SC.getparams")
 
-            if response.startswith("Error receiving response, connection lost"):
-                print(response)
-            else:
+            try:
                 response_dict = json.loads(response)
-                self.width_edit.setText(str(response_dict["width"]))
-                self.height_edit.setText(str(response_dict["height"]))
-                self.xoffset_edit.setText(str(response_dict["offsetX"]))
-                self.yoffset_edit.setText(str(response_dict["offsetY"]))
-                self.expT_edit.setText(str(response_dict["exptime"]))
-                self.gain_edit.setText(str(response_dict["gain"]))
-                self.BL_edit.setText(str(response_dict["blacklevel"]))
-                self.buffersize_edit.setText(str(response_dict["buffersize"]))
-                self.save_dir_line_edit.setText(str(response_dict["savedir"]))
+                keys = ["width", "height", "offsetX", "offsetY", "exptime", "gain", "blacklevel", "buffersize", "savedir"]
+                values = [str(response_dict[k]) for k in keys]
+                for edit, value in zip(self.param_edits(), values):
+                    if not (only_empty and edit.text().strip()): # only_empty: keep what the user typed
+                        edit.setText(value)
+                return True
+            except (ValueError, TypeError, KeyError):
+                # e.g. a timeout message instead of JSON
+                print("Could not read camera parameters: %s"%response)
+        return False
 
     """ Connect the camera function"""
     def connect_camera(self):
@@ -599,7 +614,7 @@ class ScienceCameraWidget(RawWidget):
         if self.Connect_button.isChecked():
             self.Connect_button.setText("Disconnect")
             print("Camera is now Connected")
-            self.send_to_server("SC.connect")
+            self.send_to_server("SC.connect", rcvtimeo=self.SLOW_TIMEOUT)
             self.get_params()
 
         elif self.run_button.isChecked():
@@ -609,28 +624,40 @@ class ScienceCameraWidget(RawWidget):
         else:
             self.Connect_button.setText("Connect")
             print("Disconnecting Camera")
-            self.send_to_server("SC.disconnect")
+            self.send_to_server("SC.disconnect", rcvtimeo=self.SLOW_TIMEOUT)
 
     """ Reconfigure the camera"""
     def reconfigure_camera(self):
         if self.Connect_button.isChecked():
             if self.run_button.isChecked():
+                # Reconfiguring a running science camera hangs its server (the change waits for the run to end)
                 print("Camera currently running!")
+                self.response_label.append("Camera currently running! Press Stop Camera before Reconfigure.")
             else:
+                # Fill any box left empty with the camera's current value, so only the edited boxes change
+                if self.params_missing():
+                    self.get_params(only_empty=True)
+                if self.params_missing():
+                    self.response_label.append("Reconfigure not sent: some parameter boxes are empty and the camera did not answer. Press Refresh.")
+                    return
                 response_dict = {}
-                response_dict["width"] = int(self.width_edit.text())
-                response_dict["height"] = int(self.height_edit.text())
-                response_dict["offsetX"] = int(self.xoffset_edit.text())
-                response_dict["offsetY"] = int(self.yoffset_edit.text())
-                response_dict["exptime"] = float(self.expT_edit.text())
-                response_dict["gain"] = float(self.gain_edit.text())
-                response_dict["blacklevel"] = float(self.BL_edit.text())
-                response_dict["buffersize"] = int(self.buffersize_edit.text())
+                try:
+                    response_dict["width"] = int(self.width_edit.text())
+                    response_dict["height"] = int(self.height_edit.text())
+                    response_dict["offsetX"] = int(self.xoffset_edit.text())
+                    response_dict["offsetY"] = int(self.yoffset_edit.text())
+                    response_dict["exptime"] = float(self.expT_edit.text())
+                    response_dict["gain"] = float(self.gain_edit.text())
+                    response_dict["blacklevel"] = float(self.BL_edit.text())
+                    response_dict["buffersize"] = int(self.buffersize_edit.text())
+                except ValueError as error:
+                    self.response_label.append("Reconfigure not sent: a parameter is not a number (%s)"%error)
+                    return
                 response_dict["savedir"] = self.save_dir_line_edit.text()
                 print("Reconfiguring Camera")
 
                 response_str = json.dumps(response_dict)
-                self.send_to_server("SC.reconfigure_all %s"%response_str)
+                self.send_to_server("SC.reconfigure_all %s"%response_str, rcvtimeo=self.SLOW_TIMEOUT)
 
         else:
             print("CAMERA NOT CONNECTED")
@@ -823,7 +850,7 @@ class ScienceCameraWidget(RawWidget):
             else:
                 self.run_button.setText("Start Camera")
                 print("Stopping Camera")
-                self.send_to_server("SC.stop")
+                self.send_to_server("SC.stop", rcvtimeo=self.SLOW_TIMEOUT)
 
         else:
             self.run_button.setChecked(False)
@@ -831,6 +858,10 @@ class ScienceCameraWidget(RawWidget):
 
     """ Start the feed """
     def camera_feed(self):
+        # Only one refresh loop: every click used to start another one (more and more frame requests)
+        if getattr(self, "_feed_loop_running", False):
+            return
+        self._feed_loop_running = True
         time.sleep(1)
         self.auto_feed_updater()
         return
@@ -869,8 +900,9 @@ class ScienceCameraWidget(RawWidget):
         compressed_data = np.array(data["Image"]["data"], dtype=np.uint8)
         # Decode the compressed data
         img_data = cv2.imdecode(compressed_data, cv2.IMREAD_UNCHANGED)
-        # Turn to 8 bit image
-        img_data = np.clip(img_data.astype("float")*self.feed_window.contrast.getValue(), 0, 255, img_data)
+        # Turn to 8 bit image. Clip into a new float array: new numpy refuses to write
+        # float results back into the uint8 input (this crashed the feed every frame).
+        img_data = np.clip(img_data.astype("float")*self.feed_window.contrast.getValue(), 0, 255)
         img_data = img_data.astype("uint8")
         # For debuggging, check that we have data!!
         # print("Image data shape: ", img_data.shape)
@@ -879,11 +911,17 @@ class ScienceCameraWidget(RawWidget):
         # print("Image data max: ", np.max(img_data))
         # time.sleep(1)
         # Convert to QT and send to feed
-        qimg = QImage(img_data.data, data["Image"]["cols"], data["Image"]["rows"], QImage.Format_Grayscale8)
+        # Give Qt the row length: otherwise it assumes rows padded to 4 bytes (odd widths come out sheared)
+        img_data = np.ascontiguousarray(img_data)
+        qimg = QImage(img_data.data, data["Image"]["cols"], data["Image"]["rows"], img_data.strides[0], QImage.Format_Grayscale8)
         self.feed_window.cam_feed.changePixmap(qimg)
 
     """ Start the plotters """
     def plot_func(self):
+        # Only one refresh loop (shared by the GD and general plotters)
+        if getattr(self, "_plot_loop_running", False):
+            return
+        self._plot_loop_running = True
         time.sleep(1)
         self.auto_plot_updater()
         return
