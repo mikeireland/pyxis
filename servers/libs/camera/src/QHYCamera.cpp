@@ -8,6 +8,8 @@
 #include <unistd.h>
 #include <chrono>
 #include <algorithm>
+#include <vector>
+#include <sys/statvfs.h>
 #include "QHYCamera.h"
 #include "qhyccd.h"
 #include "toml.hpp"
@@ -102,7 +104,16 @@ QHYCamera::QHYCamera(qhyccd_handle *pCam_init, toml::table config_init){
 
     imsize = width*height;
     buffer_size = config["camera"]["buffer_size"].value_or(1);
-    num_savefiles = config["camera"]["num_savefiles"].value_or(1);
+    // Local fix 2026-12-07 (evening): the default used to be 1, i.e. every FITS file of a run was
+    // written over the previous one (always <prefix>_0000.fits). 0 now means "never reuse a file
+    // name": the files of a run are numbered 0000, 0001, ... without wrapping. Set num_savefiles
+    // in the config file to get the old ring of that many files back.
+    num_savefiles = config["camera"]["num_savefiles"].value_or(0);
+    // Saving stops (with a message) when the disk has less than this much free space, so that an
+    // unattended run cannot fill the system disk.
+    min_free_gb = config["fits"]["min_free_gb"].value_or(20.0);
+    frames_grabbed = 0;
+    stuck_columns = -1;
 
     savefilename_prefix = config["fits"]["filename_prefix"].value_or("");
     savefilename = savefilename_prefix + ".fits";
@@ -309,6 +320,83 @@ void QHYCamera::DeinitCamera(){
     }
 }
 
+/* Local fix 2026-12-07 (evening): self-check for stuck columns.
+
+   On some connections this camera (QHY2020) comes up with a few sensor columns frozen at one value
+   in every row and every frame (seen on 2026-12-07: columns 0, 512, 1025 and 1537 at 39136, and in
+   data from 2023 and 2024). The columns sit at the borders of the 512-column readout blocks, they
+   do not move with the window, and they were gone after the camera was closed and opened again. So
+   it is a state the readout gets into when it is initialised, not damage to the sensor.
+
+   This takes a few frames of a full-width strip (128 rows at the configured y offset), counts the
+   columns whose value never changes, and puts the configured window back. A healthy column always
+   has read noise, so the test also works in the dark.
+   Returns the number of stuck columns, or -1 if the check could not be done. */
+int QHYCamera::CountStuckColumns(){
+    stuck_columns = -1;
+    uint32_t sx = 0, sy = 0, full_w = 0, full_h = 0;
+    if (GetQHYCCDEffectiveArea(pCamHandle, &sx, &sy, &full_w, &full_h) != QHYCCD_SUCCESS || full_w == 0 || full_h == 0){
+        printf("Stuck column check skipped: sensor size not read.\n");
+        return -1;
+    }
+    const uint32_t strip_h = std::min<uint32_t>(128, full_h);
+    uint32_t y0 = offset_y;
+    if (y0 + strip_h > full_h) y0 = full_h - strip_h;
+
+    int good_frames = 0;
+    std::vector<unsigned short> col_min(full_w, 65535), col_max(full_w, 0);
+    if (SetQHYCCDResolution(pCamHandle, 0, y0, full_w, strip_h) == QHYCCD_SUCCESS
+        && BeginQHYCCDLive(pCamHandle) == QHYCCD_SUCCESS){
+        std::vector<unsigned char> buf(GetQHYCCDMemLength(pCamHandle));
+        uint32_t w = 0, h = 0, b = 0, ch = 0;
+        int got = 0;
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (good_frames < 3 && std::chrono::steady_clock::now() < deadline){
+            if (GetQHYCCDLiveFrame(pCamHandle, &w, &h, &b, &ch, buf.data()) != QHYCCD_SUCCESS){
+                usleep(1000);
+                continue;
+            }
+            got++;
+            if (got <= 2 || w != full_w || b != 16) continue; // skip the first two frames after starting
+            unsigned short *p = (unsigned short *)buf.data();
+            for (uint32_t y = 0; y < h; y++){
+                for (uint32_t x = 0; x < w; x++){
+                    unsigned short v = p[y*w + x];
+                    if (v < col_min[x]) col_min[x] = v;
+                    if (v > col_max[x]) col_max[x] = v;
+                }
+            }
+            good_frames++;
+        }
+        StopQHYCCDLive(pCamHandle);
+    }
+    // Back to the configured window, whatever happened above
+    if (SetQHYCCDResolution(pCamHandle, offset_x, offset_y, width, height) != QHYCCD_SUCCESS){
+        printf("Stuck column check: could not set the window back to %d x %d at (%d,%d)!\n", width, height, offset_x, offset_y);
+    }
+    if (good_frames < 3){
+        printf("Stuck column check skipped: the camera gave no test frames.\n");
+        return -1;
+    }
+    int count = 0;
+    std::string list;
+    for (uint32_t x = 0; x < full_w; x++){
+        if (col_min[x] == col_max[x]){
+            count++;
+            if (count <= 8) list += " " + std::to_string(x) + "(=" + std::to_string(col_min[x]) + ")";
+        }
+    }
+    if (count > 32){
+        // a completely saturated or completely flat image, not a column fault: no verdict
+        printf("Stuck column check: no verdict (%d of %u columns do not vary; saturated image?).\n", count, full_w);
+        return -1;
+    }
+    stuck_columns = count;
+    if (count == 0) printf("Stuck column check: OK, no stuck columns.\n");
+    else printf("Stuck column check: %d STUCK COLUMNS at sensor x =%s\n", count, list.c_str());
+    return count;
+}
+
 /* Function to reconfigure all parameters, both in the camera and in the class parameters. Inputs are explanatory. Outputs 0 on success */
 int QHYCamera::ReconfigureAll(int new_gain, int new_exptime, int new_width, int new_height, int new_offsetX, 
                               int new_offsetY, int new_blacklevel, int new_buffersize, string new_savedir){
@@ -435,15 +523,20 @@ int QHYCamera::GrabFrames(unsigned long num_frames, unsigned long start_index, i
     start = std::chrono::steady_clock::now();
     
     int current_index = 0;
+    frames_grabbed = 0;
     for (unsigned int image_cnt = 0; image_cnt < num_frames;){
 		
         // Retrieve image
         retVal = GetQHYCCDLiveFrame(pCamHandle,&width,&height,&bpp,&channels,ImgData);
         if(retVal == QHYCCD_SUCCESS){
-         	image_cnt++;
 
             // Append data to an allocated memory array
+            // Local fix 2026-12-07 (evening): the index used to be taken after image_cnt++, so frame
+            // k went to buffer slot start_index+k+1 while SaveFITS reads from start_index. Every
+            // saved file therefore began with one stale frame and missed the last one.
             current_index = (start_index + image_cnt)%buffer_size;
+            image_cnt++;
+            frames_grabbed = image_cnt;
             
             // Convert to 16 bit
             unsigned short *converted_data;
@@ -493,7 +586,7 @@ int QHYCamera::GrabFrames(unsigned long num_frames, unsigned long start_index, i
     }
     
     // Release image
-    delete(ImgData);
+    free(ImgData); // local fix 2026-12-07 (evening): was delete() on malloc'ed memory
     
     cout << endl;
 
@@ -536,6 +629,26 @@ int QHYCamera::SaveFITS(unsigned long num_images, unsigned long start_index)
     // Pointer to the FITS file; defined in fitsio.h
     fitsfile *fptr;
     
+    // Local fix 2026-12-07 (evening): do not fill the disk. The files are written next to
+    // savefilename; "." if the name has no directory part.
+    {
+        string dir = ".";
+        size_t slash = savefilename.find_last_of('/');
+        if (slash != string::npos) dir = (slash == 0) ? "/" : savefilename.substr(0, slash);
+        struct statvfs vfs;
+        if (statvfs(dir.c_str(), &vfs) == 0){
+            double free_gb = (double)vfs.f_bavail*(double)vfs.f_frsize/1e9;
+            if (free_gb < min_free_gb){
+                cout << "ERROR: NOT SAVING " << savefilename << ".fits: only " << free_gb << " GB free on the disk (limit "
+                     << min_free_gb << " GB, [fits] min_free_gb in the config file)" << endl;
+                pthread_mutex_lock(&GLOB_LATEST_FILE_LOCK);
+                GLOB_LATEST_FILE = "NOT_SAVED_DISK_NEARLY_FULL";
+                pthread_mutex_unlock(&GLOB_LATEST_FILE_LOCK);
+                return 1;
+            }
+        }
+    }
+
     // Take the circular buffer and put the relevant frames in a single, linear array
 	unsigned short *linear_image_array;
 	cout << imsize <<endl;
@@ -662,8 +775,20 @@ int QHYCamera::SaveFITS(unsigned long num_images, unsigned long start_index)
          "Image Y Offset (px)", &status) )
          return( status );
 
+    // Local fix 2026-12-07 (evening): result of the stuck column self-check at connection
+    if ( fits_write_key(fptr, TINT, "STUCKCOL", &stuck_columns,
+         "Stuck columns at connection (-1: not checked)", &status) )
+         return( status );
+
     // Close file
     free(linear_image_array);
     fits_close_file(fptr, &status);
+    // Local fix 2026-12-07 (evening): getlatestfilename always answered "NOFILESAVED" for this camera
+    if (status == 0){
+        cout << "Saved " << num_images << " frames to " << savefilename << ".fits" << endl;
+        pthread_mutex_lock(&GLOB_LATEST_FILE_LOCK);
+        GLOB_LATEST_FILE = savefilename + ".fits";
+        pthread_mutex_unlock(&GLOB_LATEST_FILE_LOCK);
+    }
     return( status );
 }

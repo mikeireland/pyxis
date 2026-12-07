@@ -74,8 +74,17 @@ class QHYCamera {
         // Buffer size for image data
         int buffer_size;
       
-        // Number of saved images
+        // Number of saved images (0: never reuse a file name; n: ring of n files per run)
         unsigned long num_savefiles;
+
+        // Stop saving when the disk has less than this many GB free
+        double min_free_gb;
+
+        // Number of frames the last GrabFrames call actually took (less than asked for after a Stop)
+        unsigned long frames_grabbed;
+
+        // Stuck columns found by the self-check when the camera was connected (-1: not checked)
+        int stuck_columns;
 
         // Number of pixels in image
         int imsize;
@@ -106,6 +115,10 @@ class QHYCamera {
 
 	    /* Function to De-initialise camera. MUST CALL AFTER USING!!! */
         void DeinitCamera();
+
+        /* Self-check for stuck columns (see QHYCamera.cpp). Call after InitCamera, while not acquiring.
+           Returns the number of stuck columns, or -1 if the check could not be done. */
+        int CountStuckColumns();
         
         
         /* Function to reconfigure all parameters. Inputs are explanatory. Outputs 0 on success */

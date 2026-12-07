@@ -2,6 +2,7 @@
 #include <string>
 #include <fstream>
 #include <unistd.h>
+#include <ctime>
 #include <fmt/core.h>
 #include "QHYCamera.h"
 #include "qhyccd.h"
@@ -179,6 +180,46 @@ void *runCam(void*) {
     	fail_connect("camera init failed", true);
     }
 
+    // Local fix 2026-12-07 (evening): the camera sometimes comes up with a few columns frozen
+    // (see QHYCamera::CountStuckColumns). Check for that here, and if it happened try to cure it:
+    // first ask the sensor to re-train its readout phase (the SDK has a call for exactly this
+    // camera family), then close and open the camera again, which is what cured it on 2026-12-07.
+    for (int attempt = 1; attempt <= 3; attempt++){
+        int stuck = Qcam.CountStuckColumns();
+#ifdef PYXIS_TEST_STUCK
+        // TEST BUILDS ONLY: pretend the first PYXIS_TEST_STUCK checks found stuck columns
+        if (attempt <= PYXIS_TEST_STUCK){
+            printf("TEST BUILD: pretending that 4 stuck columns were found\n");
+            stuck = 4;
+            Qcam.stuck_columns = 4;
+        }
+#endif
+        if (stuck <= 0) break;
+        if (attempt == 1){
+            printf("Stuck columns: asking the sensor to re-train its readout phase.\n");
+            QHYCCDSensorPhaseReTrain(Qcam.pCamHandle);
+            sleep(1);
+        } else if (attempt == 2){
+            printf("Stuck columns still there: closing and re-opening the camera.\n");
+            Qcam.DeinitCamera();
+            ReleaseQHYCCDResource();
+            if (InitQHYCCDResource() != QHYCCD_SUCCESS) fail_connect("cannot initialize SDK resources (re-open)", false);
+            if (ScanQHYCCD() < 1) fail_connect("no camera found (re-open)", true);
+            if (GetQHYCCDId(0, camId) != QHYCCD_SUCCESS) fail_connect("camera ID not read (re-open)", true);
+            pCamHandle = OpenQHYCCD(camId);
+            if (pCamHandle == NULL) fail_connect("open failed (re-open)", true);
+            Qcam.pCamHandle = pCamHandle;
+            if (Qcam.InitCamera()){
+                Qcam.DeinitCamera();
+                fail_connect("camera init failed (re-open)", true);
+            }
+        } else {
+            printf("WARNING: %d stuck columns remain after re-training and re-opening the camera. Carrying on; "
+                   "the count is written to the FITS header (STUCKCOL). Unplugging the camera's USB cable and "
+                   "plugging it back in is the next thing to try.\n", stuck);
+        }
+    }
+
   	// Cam status of 2 indicates camera is waiting     
     pthread_mutex_lock(&GLOB_FLAG_LOCK);
     GLOB_CAM_STATUS = 2;
@@ -220,6 +261,13 @@ void *runCam(void*) {
 		    unsigned long buffer_no = 0;
 		    unsigned long save_no = 0;
 
+		    // Local fix 2026-12-07 (evening): every run (every SC.start) gets its own file names,
+		    // <prefix>_<UTC time of the start>_<number>.fits. Before, every run wrote
+		    // <prefix>_0000.fits again, over the data of the run before.
+		    char run_stamp[32];
+		    time_t run_start = time(0);
+		    strftime(run_stamp, sizeof(run_stamp), "%Y%m%dT%H%M%SZ", gmtime(&run_start));
+
 		    // Allocate memory for the image data (given by size of image and buffer size), and mutex array
 		    GLOB_IMG_ARRAY = (unsigned short*)malloc(sizeof(unsigned short)*Qcam.imsize*Qcam.buffer_size);
 		    GLOB_IMG_MUTEX_ARRAY = (pthread_mutex_t *)malloc(sizeof(pthread_mutex_t)*Qcam.buffer_size);
@@ -239,16 +287,19 @@ void *runCam(void*) {
     	            break;
 			    }
 
-			    if (SAVE_FLAG == 1){
+			    // Local fix 2026-12-07 (evening): save only the frames that were really taken. After a
+			    // Stop the file used to be padded to num_frames with whatever was in the buffer (zeros).
+			    if (SAVE_FLAG == 1 && Qcam.frames_grabbed > 0){
 				    // Save the data as a FITS file
 				    cout << "Saving Data" << endl;
 
 					string save_no_str = fmt::format("{:04d}", save_no);
-				    Qcam.savefilename = Qcam.savefilename_prefix + "_" + save_no_str;
+				    Qcam.savefilename = Qcam.savefilename_prefix + "_" + run_stamp + "_" + save_no_str;
 				    
-				    Qcam.SaveFITS(num_frames, buffer_no);
+				    Qcam.SaveFITS(Qcam.frames_grabbed, buffer_no);
 				    
-				    save_no = (save_no + 1) % Qcam.num_savefiles;
+				    save_no = save_no + 1;
+				    if (Qcam.num_savefiles > 0) save_no = save_no % Qcam.num_savefiles;
 			    }
 			    
 			    // Index of the next available spot in the circular buffer
