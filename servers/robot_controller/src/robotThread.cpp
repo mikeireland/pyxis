@@ -438,7 +438,19 @@ milli-second, which is forked as a thread from the RobotControlServer's start_ro
 */
 int robot_loop() {
     // Initialise the communication port to the Teensy
+    // Local fix 2026-12-07: when the watchdog cancels this thread (or cancels it during the
+    // 1 s sleep in ClosePort() after a disconnect), the code at the end of this function is
+    // never reached, so the serial port stayed open and one file descriptor leaked per
+    // restart. After about 1000 restarts the process hit its limit of 1024 descriptors and
+    // the server stopped answering. Close the previous loop's port here, once the new one
+    // is open. The old object itself is not deleted, because the command thread
+    // (MoveSingleActuator/MoveSingleMotor) may still be holding the pointer.
+    Comms::TeensyLink *old_port = teensy_port;
     teensy_port = new Comms::TeensyLink(128);
+    if (old_port != nullptr && old_port->teensy_ >= 0) {
+        close(old_port->teensy_);
+        old_port->teensy_ = -1;
+    }
 
 	// Reset the loop counter
 	loop_counter = 0;
@@ -487,11 +499,19 @@ int robot_loop() {
 			    usleep(10);
 				break;
 		}
-		usleep(duration_cast<microseconds>(time_point_current-steady_clock::now()).count() + 1000);
+		// Local fix 2026-12-07: sleep for what is left of this 1 ms pass, and only if something
+		// is left. usleep() takes an unsigned number, so when a pass had already taken more
+		// than 1 ms the negative value became about 4.29e9 us and the loop slept for 71
+		// minutes, until the watchdog cancelled and restarted it.
+		long remaining_us = duration_cast<microseconds>(time_point_current-steady_clock::now()).count() + 1000;
+		if (remaining_us > 0) {
+			usleep(remaining_us);
+		}
 		loop_counter++;
 		
 	}
 	teensy_port->ClosePort();
     delete teensy_port;
+    teensy_port = nullptr; // Local fix 2026-12-07: so that the next robot_loop does not close it again
     return 0;
 }
