@@ -59,22 +59,24 @@ class CoarseMetCameraWidget(BaseFLIRCameraWidget):
     """ Function to start the pupil alignment loop """
     def pupil_align_loop_button_func(self):
         if self.Connect_button.isChecked():
+            # Local fix 2026-12-08: self.fsm_socket is now a ClientSocket with a timeout
+            # (FSM_TIMEOUT), so a dead FSM gives an error message instead of freezing the GUI.
             try:
                 if self.align_button.isChecked():
                     self.align_button.setText("Stop Align")
-                    self.fsm_socket.send_string(f"start_CMalign {self.deputy}")
-                    reply = self.fsm_socket.recv_string()
-                    self.response_label.append("Asking FSM to start pupil alignment for" + self.deputy)
-                    self.response_label.append("FSM reply:"+ str(reply))
+                    self.response_label.append("Asking FSM to start pupil alignment for " + self.deputy)
+                    reply = self.fsm_socket.send_command(f"start_CMalign {self.deputy}")
                 else:
                     self.align_button.setText("Start Align")
-                    self.fsm_socket.send_string(f"stop_CMalign {self.deputy}")
-                    reply = self.fsm_socket.recv_string()
-                    self.response_label.append("Asking FSM to stopping pupil alignment for " + self.deputy)
-                    self.response_label.append("FSM reply:"+ str(reply))
+                    self.response_label.append("Asking FSM to stop pupil alignment for " + self.deputy)
+                    reply = self.fsm_socket.send_command(f"stop_CMalign {self.deputy}")
+                if not self.fsm_socket.connected:
+                    raise IOError(reply)
+                self.response_label.append("FSM reply: " + str(reply))
             except Exception as e:
                 self.response_label.append(f"Error communicating with FSM server: {e}")
                 self.align_button.setChecked(False)
+                self.align_button.setText("Start Align")
         else:
             self.align_button.setChecked(False)
             self.response_label.append("CAMERA NOT CONNECTED")

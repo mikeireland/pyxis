@@ -73,13 +73,15 @@ class RobotControlWidget(RawWidget):
         lbl = QLabel('X Translation', self)
         self.Robot_X_edit = QLineEdit("3.0")
         self.Robot_X_edit.setFixedWidth(120)
+        # Local fix 2026-12-08: << >> use move_from_edit: a speed box that is not a number gives a message,
+        # not a ValueError inside the Qt slot (which used to abort the GUI).
         self.Robot_X_L_button = QPushButton("<<", self)
-        self.Robot_X_L_button.pressed.connect(lambda: self.move_func(0,-float(self.Robot_X_edit.text())))
+        self.Robot_X_L_button.pressed.connect(lambda: self.move_from_edit(0, self.Robot_X_edit, -1, "X Translation speed"))
         self.Robot_X_L_button.released.connect(self.stop_button_func)
         self.Robot_X_L_button.released.connect(self.level_button_func)
         self.Robot_X_L_button.setFixedWidth(50)
         self.Robot_X_R_button = QPushButton(">>", self)
-        self.Robot_X_R_button.pressed.connect(lambda: self.move_func(0,float(self.Robot_X_edit.text())))
+        self.Robot_X_R_button.pressed.connect(lambda: self.move_from_edit(0, self.Robot_X_edit, 1, "X Translation speed"))
         self.Robot_X_R_button.released.connect(self.stop_button_func)
         self.Robot_X_R_button.released.connect(self.level_button_func)
         self.Robot_X_R_button.setFixedWidth(50)
@@ -108,12 +110,12 @@ class RobotControlWidget(RawWidget):
         self.Robot_Y_edit = QLineEdit("3.0")
         self.Robot_Y_edit.setFixedWidth(120)
         self.Robot_Y_L_button = QPushButton("<<", self)
-        self.Robot_Y_L_button.pressed.connect(lambda: self.move_func(1,-float(self.Robot_Y_edit.text())))
+        self.Robot_Y_L_button.pressed.connect(lambda: self.move_from_edit(1, self.Robot_Y_edit, -1, "Y Translation speed"))
         self.Robot_Y_L_button.released.connect(self.stop_button_func)
         self.Robot_Y_L_button.released.connect(self.level_button_func)
         self.Robot_Y_L_button.setFixedWidth(50)
         self.Robot_Y_R_button = QPushButton(">>", self)
-        self.Robot_Y_R_button.pressed.connect(lambda: self.move_func(1,float(self.Robot_Y_edit.text())))
+        self.Robot_Y_R_button.pressed.connect(lambda: self.move_from_edit(1, self.Robot_Y_edit, 1, "Y Translation speed"))
         self.Robot_Y_R_button.released.connect(self.stop_button_func)
         self.Robot_Y_R_button.released.connect(self.level_button_func)
         self.Robot_Y_R_button.setFixedWidth(50)
@@ -142,12 +144,12 @@ class RobotControlWidget(RawWidget):
         self.Robot_Z_edit = QLineEdit("3.0")
         self.Robot_Z_edit.setFixedWidth(120)
         self.Robot_Z_L_button = QPushButton("<<", self)
-        self.Robot_Z_L_button.pressed.connect(lambda: self.move_func(2,-float(self.Robot_Z_edit.text())))
+        self.Robot_Z_L_button.pressed.connect(lambda: self.move_from_edit(2, self.Robot_Z_edit, -1, "Z Translation speed"))
         self.Robot_Z_L_button.released.connect(self.stop_button_func)
         self.Robot_Z_L_button.released.connect(self.level_button_func)
         self.Robot_Z_L_button.setFixedWidth(50)
         self.Robot_Z_R_button = QPushButton(">>", self)
-        self.Robot_Z_R_button.pressed.connect(lambda: self.move_func(2,float(self.Robot_Z_edit.text())))
+        self.Robot_Z_R_button.pressed.connect(lambda: self.move_from_edit(2, self.Robot_Z_edit, 1, "Z Translation speed"))
         self.Robot_Z_R_button.released.connect(self.stop_button_func)
         self.Robot_Z_R_button.released.connect(self.level_button_func)
         self.Robot_Z_R_button.setFixedWidth(50)
@@ -177,12 +179,12 @@ class RobotControlWidget(RawWidget):
         self.Robot_roll_edit = QLineEdit("0.0")
         self.Robot_roll_edit.setFixedWidth(120)
         self.Robot_roll_L_button = QPushButton("<<", self)
-        self.Robot_roll_L_button.pressed.connect(lambda: self.move_func(3,-float(self.Robot_roll_edit.text())))
+        self.Robot_roll_L_button.pressed.connect(lambda: self.move_from_edit(3, self.Robot_roll_edit, -1, "Roll speed"))
         self.Robot_roll_L_button.released.connect(self.stop_button_func)
         self.Robot_roll_L_button.released.connect(self.level_button_func)
         self.Robot_roll_L_button.setFixedWidth(50)
         self.Robot_roll_R_button = QPushButton(">>", self)
-        self.Robot_roll_R_button.pressed.connect(lambda: self.move_func(3,float(self.Robot_roll_edit.text())))
+        self.Robot_roll_R_button.pressed.connect(lambda: self.move_from_edit(3, self.Robot_roll_edit, 1, "Roll speed"))
         self.Robot_roll_R_button.released.connect(self.stop_button_func)
         self.Robot_roll_R_button.released.connect(self.level_button_func)
         self.Robot_roll_R_button.setFixedWidth(50)
@@ -205,12 +207,12 @@ class RobotControlWidget(RawWidget):
         self.Robot_pitch_edit = QLineEdit("0.0")
         self.Robot_pitch_edit.setFixedWidth(120)
         self.Robot_pitch_L_button = QPushButton("<<", self)
-        self.Robot_pitch_L_button.pressed.connect(lambda: self.move_func(4,-float(self.Robot_pitch_edit.text())))
+        self.Robot_pitch_L_button.pressed.connect(lambda: self.move_from_edit(4, self.Robot_pitch_edit, -1, "Pitch speed"))
         self.Robot_pitch_L_button.released.connect(self.stop_button_func)
         self.Robot_pitch_L_button.released.connect(self.level_button_func)
         self.Robot_pitch_L_button.setFixedWidth(50)
         self.Robot_pitch_R_button = QPushButton(">>", self)
-        self.Robot_pitch_R_button.pressed.connect(lambda: self.move_func(4,float(self.Robot_pitch_edit.text())))
+        self.Robot_pitch_R_button.pressed.connect(lambda: self.move_from_edit(4, self.Robot_pitch_edit, 1, "Pitch speed"))
         self.Robot_pitch_R_button.released.connect(self.stop_button_func)
         self.Robot_pitch_R_button.released.connect(self.level_button_func)
         self.Robot_pitch_R_button.setFixedWidth(50)
@@ -233,12 +235,12 @@ class RobotControlWidget(RawWidget):
         self.Robot_yaw_edit = QLineEdit("1000.0")
         self.Robot_yaw_edit.setFixedWidth(120)
         self.Robot_yaw_L_button = QPushButton("<<", self)
-        self.Robot_yaw_L_button.pressed.connect(lambda: self.move_func(5,-float(self.Robot_yaw_edit.text())))
+        self.Robot_yaw_L_button.pressed.connect(lambda: self.move_from_edit(5, self.Robot_yaw_edit, -1, "Yaw speed"))
         self.Robot_yaw_L_button.released.connect(self.stop_button_func)
         self.Robot_yaw_L_button.released.connect(self.level_button_func)
         self.Robot_yaw_L_button.setFixedWidth(50)
         self.Robot_yaw_R_button = QPushButton(">>", self)
-        self.Robot_yaw_R_button.pressed.connect(lambda: self.move_func(5,float(self.Robot_yaw_edit.text())))
+        self.Robot_yaw_R_button.pressed.connect(lambda: self.move_from_edit(5, self.Robot_yaw_edit, 1, "Yaw speed"))
         self.Robot_yaw_R_button.released.connect(self.stop_button_func)
         self.Robot_yaw_R_button.released.connect(self.level_button_func)
         self.Robot_yaw_R_button.setFixedWidth(50)
@@ -268,12 +270,12 @@ class RobotControlWidget(RawWidget):
         self.Robot_gon_edit = QLineEdit("0.0")
         self.Robot_gon_edit.setFixedWidth(120)
         self.Robot_gon_L_button = QPushButton("<<", self)
-        self.Robot_gon_L_button.pressed.connect(lambda: self.move_func(6,-float(self.Robot_gon_edit.text())))
+        self.Robot_gon_L_button.pressed.connect(lambda: self.move_from_edit(6, self.Robot_gon_edit, -1, "Goniometer speed"))
         self.Robot_gon_L_button.released.connect(self.stop_button_func)
         self.Robot_gon_L_button.released.connect(self.level_button_func)
         self.Robot_gon_L_button.setFixedWidth(50)
         self.Robot_gon_R_button = QPushButton(">>", self)
-        self.Robot_gon_R_button.pressed.connect(lambda: self.move_func(6,float(self.Robot_gon_edit.text())))
+        self.Robot_gon_R_button.pressed.connect(lambda: self.move_from_edit(6, self.Robot_gon_edit, 1, "Goniometer speed"))
         self.Robot_gon_R_button.released.connect(self.stop_button_func)
         self.Robot_gon_R_button.released.connect(self.level_button_func)
         self.Robot_gon_R_button.setFixedWidth(50)
@@ -354,7 +356,7 @@ class RobotControlWidget(RawWidget):
         hbox = QHBoxLayout()
         self.setgain_button = QPushButton("Set Gains", self)
         self.setgain_button.setFixedWidth(150)
-        self.setgain_button.clicked.connect(lambda: self.set_gain_func(float(self.yaw_edit.text()), float(self.el_edit.text()), float(self.yint_edit.text()), float(self.eint_edit.text())))
+        self.setgain_button.clicked.connect(self.set_gain_go) # Local fix 2026-12-08: inputs checked in set_gain_go
         hbox.addWidget(self.setgain_button)
         hbox.addSpacing(400)
         hbox.addStretch()
@@ -407,7 +409,7 @@ class RobotControlWidget(RawWidget):
 
         self.st_status_button = QPushButton("Set ST", self)
         self.st_status_button.setFixedWidth(100)
-        self.st_status_button.clicked.connect(lambda: self.set_st_func(int(self.st_edit.text())))
+        self.st_status_button.clicked.connect(self.set_st_go) # Local fix 2026-12-08: input checked in set_st_go
         hbox.addWidget(self.st_status_button)
         self.st_edit = QLineEdit("1")
         self.st_edit.setFixedWidth(70)
@@ -472,7 +474,7 @@ class RobotControlWidget(RawWidget):
                     self.update_movement()
                 else:
                     pass  # Do not update movement if disconnected
-            except json.JSONDecodeError:
+            except (ValueError, TypeError): # Local fix 2026-12-08: also a non-JSON or non-numeric reply (was JSONDecodeError only)
                 print("Error decoding JSON response from server.")
                 self.pitchinfo.setText("NULL")
                 self.rollinfo.setText("NULL")
@@ -490,8 +492,10 @@ class RobotControlWidget(RawWidget):
             if new_st_status in RC_ST_STATES:
                 recv = self.socket.send_command("RC.set_st %d"%new_st_status)
             else:
-                print("Invalid RC ST state. Use one of: " +
+                message = ("Invalid RC ST state. Use one of: " +
                       ", ".join(f"{n} ({name})" for n, name in RC_ST_STATES.items()))
+                print(message)
+                self.response_label.append(message) # Local fix 2026-12-08: visible in the GUI too
                 return
         
             
@@ -546,6 +550,26 @@ class RobotControlWidget(RawWidget):
         self.send_to_server("RC.file %s"%filename)
         print("Sending 'Save' command")        
 
+    """ Local fix 2026-12-08: Set Gains button. Sends nothing if a box is not a number. """
+    def set_gain_go(self):
+        values = [self.read_number(edit, name) for edit, name in ((self.yaw_edit, "az (yaw) gain"), (self.el_edit, "alt (el) gain"),
+                  (self.yint_edit, "az (yaw) integral gain"), (self.eint_edit, "alt (el) integral gain"))]
+        if None not in values:
+            self.set_gain_func(*values)
+
+    """ Local fix 2026-12-08: Set ST button. Sends nothing if the box is not a whole number. """
+    def set_st_go(self):
+        new_st_status = self.read_number(self.st_edit, "ST state", int)
+        if new_st_status is not None:
+            self.set_st_func(new_st_status)
+
+    """ Local fix 2026-12-08: move along an axis at the speed typed in a box (sign = +1 or -1).
+        Sends nothing if the box is not a number. """
+    def move_from_edit(self, axis, edit, sign, name):
+        speed = self.read_number(edit, name)
+        if speed is not None:
+            self.move_func(axis, sign*speed)
+
     """ Set the gain for the robot """
     def set_gain_func(self, yaw_gain, el_gain, yaw_integral, el_integral):
         command = ["0","0", "0", "0"] #The integration is set to zero for now.
@@ -585,26 +609,27 @@ class RobotControlWidget(RawWidget):
             super().keyPressEvent(event)
             return
 
+        # Local fix 2026-12-08: move_from_edit sends nothing (and shows a message) if the speed box is not a number
         if event.key() == Qt.Key_A:
-            self.move_func(0,-float(self.Robot_X_edit.text()))
+            self.move_from_edit(0, self.Robot_X_edit, -1, "X Translation speed")
         if event.key() == Qt.Key_D:
-            self.move_func(0,float(self.Robot_X_edit.text()))
+            self.move_from_edit(0, self.Robot_X_edit, 1, "X Translation speed")
         if event.key() == Qt.Key_W:
-            self.move_func(1,-float(self.Robot_Y_edit.text()))
+            self.move_from_edit(1, self.Robot_Y_edit, -1, "Y Translation speed")
         if event.key() == Qt.Key_S:
-            self.move_func(1,float(self.Robot_Y_edit.text()))
+            self.move_from_edit(1, self.Robot_Y_edit, 1, "Y Translation speed")
         if event.key() == Qt.Key_Down:
-            self.move_func(2,-float(self.Robot_Z_edit.text()))
+            self.move_from_edit(2, self.Robot_Z_edit, -1, "Z Translation speed")
         if event.key() == Qt.Key_Up:
-            self.move_func(2,float(self.Robot_Z_edit.text()))
+            self.move_from_edit(2, self.Robot_Z_edit, 1, "Z Translation speed")
         if event.key() == Qt.Key_Left:
-            self.move_func(5,-float(self.Robot_yaw_edit.text()))
+            self.move_from_edit(5, self.Robot_yaw_edit, -1, "Yaw speed")
         if event.key() == Qt.Key_Right:
-            self.move_func(5,float(self.Robot_yaw_edit.text()))
+            self.move_from_edit(5, self.Robot_yaw_edit, 1, "Yaw speed")
         if event.key() == Qt.Key_Comma:
-            self.move_func(6,-float(self.Robot_gon_edit.text()))
+            self.move_from_edit(6, self.Robot_gon_edit, -1, "Goniometer speed")
         if event.key() == Qt.Key_Period:
-            self.move_func(6,float(self.Robot_gon_edit.text()))
+            self.move_from_edit(6, self.Robot_gon_edit, 1, "Goniometer speed")
     
     """When the keyboard is released, stop the robot"""
     def keyReleaseEvent(self, event):
@@ -656,7 +681,7 @@ class RobotControlWidget(RawWidget):
                     self.yawmove.setText("{:.1f}".format(float(recv["az"])))
                 if "el" in recv:
                     self.elmove.setText("{:.1f}".format(float(recv["el"])))
-            except json.JSONDecodeError:
+            except (ValueError, TypeError): # Local fix 2026-12-08: also a non-JSON or non-numeric reply
                 self.response_label.append("*** Error receiving movement data ***")
         else:
             pass  # Do not update movement if not connected

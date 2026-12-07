@@ -10,6 +10,8 @@ except:
 
 
 class FICameraWidget(BaseFLIRCameraWidget):
+    TIPTILT_TIMEOUT = 60000 # ms; Local fix 2026-12-08: enable_tiptiltservo can take long to answer
+
     def __init__(self, config, IP='127.0.0.1', parent=None):
 
         super(FICameraWidget,self).__init__(config, IP, parent)
@@ -68,25 +70,26 @@ class FICameraWidget(BaseFLIRCameraWidget):
     def switch_state_button_func(self):
         if self.Connect_button.isChecked():
             if self.run_button.isChecked():  
-                self.socket.client.RCVTIMEO = 60000   
+                # Local fix 2026-12-08: pass the 60 s timeout per command. Setting
+                # self.socket.client.RCVTIMEO by hand was overridden to 1 s by send_command,
+                # and after a timeout the socket is closed, so the reset line crashed (ZMQError).
                 if self.DextraTT_button.isChecked():
                     if self.SinistraTT_button.isChecked():
                         # RUN BOTH SERVOS
-                        self.send_to_server("FI.enable_tiptiltservo 3")
+                        self.send_to_server("FI.enable_tiptiltservo 3", rcvtimeo=self.TIPTILT_TIMEOUT)
                         print("Beginning Combined Tip/Tilt Servo Mode")
                     else:
                         # RUN ONLY DEXTRA SERVO
-                        self.send_to_server("FI.enable_tiptiltservo 1")
+                        self.send_to_server("FI.enable_tiptiltservo 1", rcvtimeo=self.TIPTILT_TIMEOUT)
                         print("Beginning Dextra Tip/Tilt Servo Mode")
                 elif self.SinistraTT_button.isChecked():
                     # RUN ONLY SINISTRA SERVO
-                    self.send_to_server("FI.enable_tiptiltservo 2")
+                    self.send_to_server("FI.enable_tiptiltservo 2", rcvtimeo=self.TIPTILT_TIMEOUT)
                     print("Beginning Sinistra Tip/Tilt Servo Mode")
                 else:
                     # DON'T RUN THE SERVOS
-                    self.send_to_server("FI.enable_tiptiltservo 0")
+                    self.send_to_server("FI.enable_tiptiltservo 0", rcvtimeo=self.TIPTILT_TIMEOUT)
                     print("Beginning Acquisition Mode")
-                self.socket.client.RCVTIMEO = 3000
             else:
                 self.DextraTT_button.setChecked(False)
                 self.SinistraTT_button.setChecked(False)

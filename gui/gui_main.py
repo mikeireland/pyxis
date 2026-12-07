@@ -6,12 +6,33 @@ import collections
 import importlib
 import faulthandler
 import os
+import time, traceback # Local fix 2026-12-08: FSM poll back-off, exception hook
 # Ensure these are set before any PyQt import so Qt falls back to software GL
 os.environ.setdefault("QT_OPENGL", "software")
 os.environ.setdefault("LIBGL_ALWAYS_SOFTWARE", "1")
 os.environ.setdefault("QT_XCB_GL_INTEGRATION", "none") #Added the above three lines because of OpenGL issues in Ubuntu 24
 
 faulthandler.enable()
+
+def log_unhandled_exception(exc_type, exc_value, exc_tb):
+    """Local fix 2026-12-08: safety net for exceptions raised inside Qt slots, timers and paint events.
+
+    Without a sys.excepthook, PyQt5 (5.5 and later) calls qFatal() on an unhandled exception in a
+    slot, which aborts the whole GUI. Here the traceback is written to stderr (the launcher sends
+    it to gui.log) and the GUI keeps running; the action that raised is simply not completed.
+    """
+    try:
+        stream = sys.stderr if sys.stderr is not None else sys.__stderr__
+        if stream is None:
+            return
+        stream.write("\n*** %s Unhandled exception in the GUI (the GUI keeps running):\n"
+                     % time.strftime("%Y-%m-%d %H:%M:%S"))
+        traceback.print_exception(exc_type, exc_value, exc_tb, file=stream)
+        stream.flush()
+    except Exception:
+        pass # never let the hook itself raise
+
+sys.excepthook = log_unhandled_exception
 
 sys.path.insert(0, './classes')
 from classes.client_socket import ClientSocket
@@ -115,6 +136,13 @@ class CommandOnlyWidget(QWidget):
 
 """ Main class for Pyxis GUI"""
 class PyxisGui(QTabWidget):
+    # Local fix 2026-12-08: the automatic dashboard status poll (every refresh_time) waits at most
+    # FSM_POLL_TIMEOUT ms for the FSM, and after a failure skips FSM_POLL_BACKOFF s of polls. With the
+    # socket's 5 s timeout the GUI was frozen almost all the time while the FSM was down.
+    # Buttons (REFRESH, Status, Start, Stop, Reboot) still use the normal 5 s timeout.
+    FSM_POLL_TIMEOUT = 500   # ms
+    FSM_POLL_BACKOFF = 10.0  # s
+
     def __init__(self, pyx_IPs, use_external, parent=None):
 
         super(PyxisGui,self).__init__(parent)
@@ -145,6 +173,7 @@ class PyxisGui(QTabWidget):
 
         hbox = QHBoxLayout()
         self.fsm_socket = ClientSocket(self.IPs["FSM"], self.FSM_port, TIMEOUT=5000)
+        self.fsm_poll_resume_time = 0.0 # Local fix 2026-12-08: no automatic FSM poll before this time.time()
 
         hbox0 = QHBoxLayout()
 
@@ -330,9 +359,9 @@ class PyxisGui(QTabWidget):
             print(f"{robot} not a valid robot name. Could not stop sub-processes.")
 
     """Get the alive status from the FSM server"""
-    def get_status_from_fsm(self):
+    def get_status_from_fsm(self, rcvtimeo=None):
         try:
-            fsm_status = self.fsm_socket.send_command("status")
+            fsm_status = self.fsm_socket.send_command("status", rcvtimeo=rcvtimeo) # Local fix 2026-12-08: rcvtimeo
             if not fsm_status:
                 self.response_label.append("FSM returned empty response")
                 return {}
@@ -378,17 +407,31 @@ class PyxisGui(QTabWidget):
             self.response_label.append(f"Command failed: {str(e)}")
 
 
-    """ Function to refresh the status of all clients """
+    """ Function to refresh the status of all clients (REFRESH button) """
     def refresh_status(self):
+        self._refresh_status(periodic=False)
+
+    """ Local fix 2026-12-08: the same, from the timer: short FSM timeout and back-off after a failure """
+    def periodic_refresh(self):
+        self._refresh_status(periodic=True)
+
+    def _refresh_status(self, periodic=False):
         tab_index = self.currentIndex()
 
         if tab_index == 0:
+            if periodic and time.time() < self.fsm_poll_resume_time:
+                return # FSM did not answer recently: skip this automatic poll (Local fix 2026-12-08)
             try:
-                fsm_status_dict = self.get_status_from_fsm()
+                fsm_status_dict = self.get_status_from_fsm(rcvtimeo=self.FSM_POLL_TIMEOUT if periodic else None)
                 #Assert that the dictionary doesn't contain an error key
                 if "error" in fsm_status_dict:
-                    self.response_label.append("FSM returned error: " + fsm_status_dict["error"])
+                    message = "FSM returned error: " + fsm_status_dict["error"]
+                    if periodic:
+                        self.fsm_poll_resume_time = time.time() + self.FSM_POLL_BACKOFF
+                        message += " (next automatic check in %d s; press REFRESH to check now)" % self.FSM_POLL_BACKOFF
+                    self.response_label.append(message)
                     return
+                self.fsm_poll_resume_time = 0.0
                 missing_modules = []
                 for tab in config:
                     for item in config[tab]:
@@ -443,7 +486,7 @@ class PyxisGui(QTabWidget):
         # self.refresh_status()
         # self.stimer.singleShot(refresh_time, self.auto_updater)
         #Edited by Qianhui to prevent the GUI from freezing
-        self.stimer.timeout.connect(self.refresh_status)
+        self.stimer.timeout.connect(self.periodic_refresh) # Local fix 2026-12-08: short FSM timeout + back-off
         self.stimer.start(refresh_time)
         return
 

@@ -167,15 +167,32 @@ class TargetWidget(RawWidget):
 
     """ Send the command to SIMBAD and parse it"""
     def send_to_SIMBAD(self):
-        table = self.simbad.query_object(str(self.SIMBAD_line_edit.text()))
-        if table is None:
+        # Local fix 2026-12-08: a network error, an empty result table (newer astroquery returns
+        # an empty table instead of None) or a missing column used to raise inside the Qt slot
+        # and abort the GUI. Now the reason is shown and the "New target" fields are left as they were.
+        query = str(self.SIMBAD_line_edit.text()).strip()
+        if not query:
+            self.response_label.append("Type a target name for SIMBAD first.")
+            return
+        try:
+            table = self.simbad.query_object(query)
+        except Exception as error:
+            self.response_label.append("SIMBAD query failed: %s" % error)
+            return
+        if table is None or len(table) == 0:
             self.response_label.append("Target not found")
             return
-        ra = '{0:.4f}'.format(table["ra"][0])
-        dec = '{0:.4f}'.format(table["dec"][0])
+        try:
+            ra = '{0:.4f}'.format(float(table["ra"][0]))
+            dec = '{0:.4f}'.format(float(table["dec"][0]))
+            target_name = str(table["main_id"][0])
+        except (KeyError, ValueError, TypeError, IndexError) as error:
+            self.response_label.append("Could not read RA/DEC from the SIMBAD reply (%s). Columns: %s"
+                                       % (error, ", ".join(table.colnames)))
+            return
         ra_str = "RA = "+ra
         dec_str = "DEC = "+dec
-        name = "Target = "+str(table["main_id"][0])#.split("*")[1]
+        name = "Target = "+target_name#.split("*")[1]
         self.new_Target_Name.setText(name)
         self.new_RA.setText(ra_str)
         self.new_DEC.setText(dec_str)
@@ -209,6 +226,10 @@ class TargetWidget(RawWidget):
 
     """ Function to change the current baseline"""
     def change_baseline(self):
-        self.send_to_server("TS.setBaseline %s"%str(float(self.baseline_line_edit.text())))
-        baseline = "Baseline = "+str(float(self.baseline_line_edit.text()))
+        # Local fix 2026-12-08: send nothing (and say why) if the box is not a number
+        baseline_value = self.read_number(self.baseline_line_edit, "Baseline")
+        if baseline_value is None:
+            return
+        self.send_to_server("TS.setBaseline %s"%str(baseline_value))
+        baseline = "Baseline = "+str(baseline_value)
         self.current_baseline.setText(baseline)

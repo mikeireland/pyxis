@@ -154,11 +154,14 @@ class DepAuxControlWidget(RawWidget):
             self.LED_status_light = "assets/red.svg"
             self.LED_status_text = "Voltage getting low"
             self.LED_status_label.setText(self.LED_status_text)
-            self.LED_svgWidget.load(self.LED_status_light) 
-            app = QApplication([])#Edit by Qianhui: beep when voltage is low
-            for i in range(5):
-                QApplication.beep()    
-                time.sleep(0.5)
+            self.LED_svgWidget.load(self.LED_status_light)
+            # Edit by Qianhui: beep when voltage is low.
+            # Local fix 2026-12-08: this runs from the 5 s watchdog timer inside the GUI, so it
+            # must not create a second QApplication (that crashed the GUI) or sleep (that froze
+            # it for 2.5 s). One beep per check, plus a line in the response box.
+            QApplication.beep()
+            self.response_label.append("WARNING: PC voltage {:.2f} V is below the limit {:.2f} V.".format(
+                power_dict["PC_voltage"]/1000, self.voltage_limit))
 
 
 

@@ -11,7 +11,7 @@ from sliders import FloatSlider
 try:
     from PyQt5.QtWidgets import QWidget, QPushButton, QHBoxLayout, \
         QVBoxLayout, QGridLayout, QLabel, QLineEdit
-    from PyQt5.QtCore import QTimer, QPoint, Qt
+    from PyQt5.QtCore import QTimer, QPoint, Qt, QSize
     from PyQt5.QtGui import QPixmap, QImage, QPainter
 except:
     print("Please install PyQt5.")
@@ -22,7 +22,7 @@ class FeedLabel(QLabel):
     def __init__(self, img, grid_spacing):
         super(FeedLabel, self).__init__()
         self.pixmap = QPixmap(img)
-        self.dims = (100,100)
+        self.dims = QSize(100,100) # Local fix 2026-12-08: was a tuple; paintEvent calls .width()
         self.grid_spacing = grid_spacing # Spacing for the grid (to find pixel position offsets easier)
 
     def paintEvent(self, event):
@@ -42,6 +42,8 @@ class FeedLabel(QLabel):
         # Create a grid on the feed
         gridSize_x = self.grid_spacing*width/self.dims.width()
         gridSize_y = self.grid_spacing*height/self.dims.height()
+        if gridSize_x <= 0 or gridSize_y <= 0:
+            return # Local fix 2026-12-08: empty pixmap (no frame yet / zero-size label) would loop forever below
         while y <= height+point.y():
             # draw horizontal lines
             painter.drawLine(point.x(), int(y), width+point.x(), int(y))
@@ -778,9 +780,10 @@ class ScienceCameraWidget(RawWidget):
                 print("TURN OFF FOREGROUND MODE!")  
             else:  
                 if self.fringe_scan_button.isChecked():
-                    self.socket.client.RCVTIMEO = 60000
-                    self.send_to_server("SC.enableFringeScan 1")
-                    self.socket.client.RCVTIMEO = 3000
+                    # Local fix 2026-12-08: pass the 60 s timeout per command (setting
+                    # socket.client.RCVTIMEO by hand was overridden to 1 s by send_command and
+                    # crashed with ZMQError on the closed socket after a timeout).
+                    self.send_to_server("SC.enableFringeScan 1", rcvtimeo=60000)
                     print("Starting Fringe Scanning")                 
                 else:
                     print("Stopping Fringe Scanning")

@@ -56,7 +56,7 @@ class ChiefAuxControlWidget(RawWidget):
         self.Dextra_X_edit.setFixedWidth(120)
         self.Dextra_X_edit.setStyleSheet("color: #6becfa; border-color: #6becfa")
         self.Dextra_X_Set_button = QPushButton("GO", self)
-        self.Dextra_X_Set_button.clicked.connect(lambda: self.Piezo_click(0, float(self.Dextra_X_edit.text())))
+        self.Dextra_X_Set_button.clicked.connect(lambda: self.Piezo_go(0, self.Dextra_X_edit, "Dextra XY Piezo X voltage")) # Local fix 2026-12-08: no crash on bad input
         self.Dextra_X_Set_button.setFixedWidth(100)
         self.Dextra_X_Set_button.setStyleSheet("QPushButton {color: #6becfa; border-color: #6becfa;}"
                                              "QPushButton:pressed {color: #000000; background-color: #6becfa}")
@@ -88,7 +88,7 @@ class ChiefAuxControlWidget(RawWidget):
         self.Dextra_Y_edit.setFixedWidth(120)
         self.Dextra_Y_edit.setStyleSheet("color: #6becfa; border-color: #6becfa")
         self.Dextra_Y_Set_button = QPushButton("GO", self)
-        self.Dextra_Y_Set_button.clicked.connect(lambda: self.Piezo_click(1, float(self.Dextra_Y_edit.text())))
+        self.Dextra_Y_Set_button.clicked.connect(lambda: self.Piezo_go(1, self.Dextra_Y_edit, "Dextra XY Piezo Y voltage")) # Local fix 2026-12-08: no crash on bad input
         self.Dextra_Y_Set_button.setFixedWidth(100)
         self.Dextra_Y_Set_button.setStyleSheet("QPushButton {color: #6becfa; border-color: #6becfa;}"
                                              "QPushButton:pressed {color: #000000; background-color: #6becfa}")
@@ -120,7 +120,7 @@ class ChiefAuxControlWidget(RawWidget):
         self.Sinistra_X_edit.setFixedWidth(120)
         self.Sinistra_X_edit.setStyleSheet("color: #c7f779; border-color: #c7f779")
         self.Sinistra_X_Set_button = QPushButton("GO", self)
-        self.Sinistra_X_Set_button.clicked.connect(lambda: self.Piezo_click(2, float(self.Sinistra_X_edit.text())))
+        self.Sinistra_X_Set_button.clicked.connect(lambda: self.Piezo_go(2, self.Sinistra_X_edit, "Sinistra XY Piezo X voltage")) # Local fix 2026-12-08: no crash on bad input
         self.Sinistra_X_Set_button.setFixedWidth(100)
         self.Sinistra_X_Set_button.setStyleSheet("QPushButton {color: #c7f779; border-color: #c7f779}"
                                              "QPushButton:pressed {color: #000000; background-color: #c7f779}")
@@ -152,7 +152,7 @@ class ChiefAuxControlWidget(RawWidget):
         self.Sinistra_Y_edit.setFixedWidth(120)
         self.Sinistra_Y_edit.setStyleSheet("color: #c7f779; border-color: #c7f779")
         self.Sinistra_Y_Set_button = QPushButton("GO", self)
-        self.Sinistra_Y_Set_button.clicked.connect(lambda: self.Piezo_click(3, float(self.Sinistra_Y_edit.text())))
+        self.Sinistra_Y_Set_button.clicked.connect(lambda: self.Piezo_go(3, self.Sinistra_Y_edit, "Sinistra XY Piezo Y voltage")) # Local fix 2026-12-08: no crash on bad input
         self.Sinistra_Y_Set_button.setFixedWidth(100)
         self.Sinistra_Y_Set_button.setStyleSheet("QPushButton {color: #c7f779; border-color: #c7f779}"
                                              "QPushButton:pressed {color: #000000; background-color: #c7f779}")
@@ -185,7 +185,7 @@ class ChiefAuxControlWidget(RawWidget):
         self.SciPiezo_edit.setFixedWidth(120)
         self.SciPiezo_edit.setStyleSheet("color: #f47cfc; border-color: #f47cfc")
         self.SciPiezo_Set_button = QPushButton("GO", self)
-        self.SciPiezo_Set_button.clicked.connect(lambda: self.Piezo_click(4, float(self.SciPiezo_edit.text())))
+        self.SciPiezo_Set_button.clicked.connect(lambda: self.Piezo_go(4, self.SciPiezo_edit, "Science Piezo voltage")) # Local fix 2026-12-08: no crash on bad input
         self.SciPiezo_Set_button.setFixedWidth(100)
         self.SciPiezo_Set_button.setStyleSheet("QPushButton {color: #f47cfc; border-color: #f47cfc}"
                                              "QPushButton:pressed {color: #000000; background-color: #f47cfc}")
@@ -223,7 +223,7 @@ class ChiefAuxControlWidget(RawWidget):
         self.FineStage_freq_edit.setFixedWidth(120)
         self.FineStage_freq_edit.setStyleSheet("color: #ff7f69; border-color: #ff7f69")
         self.FineStage_Set_button = QPushButton("GO", self)
-        self.FineStage_Set_button.clicked.connect(lambda: self.FineStage_click(float(self.FineStage_numSteps_edit.text()),float(self.FineStage_freq_edit.text())))
+        self.FineStage_Set_button.clicked.connect(self.FineStage_go) # Local fix 2026-12-08: inputs checked in FineStage_go/FineStage_click
         self.FineStage_Set_button.setFixedWidth(100)
         self.FineStage_Set_button.setStyleSheet("QPushButton {color: #ff7f69; border-color: #ff7f69}"
                                              "QPushButton:pressed {color: #000000; background-color: #ff7f69}")
@@ -406,10 +406,41 @@ class ChiefAuxControlWidget(RawWidget):
             
         return
         
+    """ Local fix 2026-12-08: GO button of a piezo row. Sends nothing if the box is not a number. """
+    def Piezo_go(self, index, edit, name):
+        voltage = self.read_number(edit, name)
+        if voltage is not None:
+            self.Piezo_click(index, voltage)
+
+    """ Local fix 2026-12-08: GO button of the fine delay line stage (SDC). """
+    def FineStage_go(self):
+        numSteps = self.read_number(self.FineStage_numSteps_edit, "SDC Steps", int)
+        freq = self.read_number(self.FineStage_freq_edit, "SDC Frequency (Hz)")
+        if numSteps is None or freq is None:
+            return
+        self.FineStage_click(numSteps, freq)
+
+    # Local fix 2026-12-08: the server takes moveSDC(int32 steps, uint16 period_us). A period above
+    # 65535 us (frequency below ~15.26 Hz) wrapped around in the uint16 and the stage ran much
+    # faster than asked; frequency 0 (the default in the box) raised ZeroDivisionError.
+    SDC_MIN_PERIOD = 16      # us
+    SDC_MAX_PERIOD = 65535   # us, uint16 limit
+
     """ Move the fine delay line stage """
     def FineStage_click(self,numSteps,freq):
-        period = int(1e6/freq)
-        self.send_to_server("CA.moveSDC %s,%s"%(numSteps,period))
+        try:
+            steps_ok = int(numSteps) == numSteps and -2**31 <= numSteps < 2**31
+            period = int(1e6/freq) if freq > 0 else 0
+        except (ValueError, TypeError, OverflowError):
+            steps_ok, period = False, 0
+        if not steps_ok:
+            self.response_label.append("SDC move not sent: steps must be a whole number (got %s)." % (numSteps,))
+            return
+        if not (self.SDC_MIN_PERIOD <= period <= self.SDC_MAX_PERIOD):
+            self.response_label.append("SDC move not sent: frequency must be between %.2f and %.0f Hz (got %s)."
+                                       % (1e6/self.SDC_MAX_PERIOD, 1e6/self.SDC_MIN_PERIOD, freq))
+            return
+        self.send_to_server("CA.moveSDC %s,%s"%(int(numSteps),period))
         return
     
     """ Home the fine delay line stage """

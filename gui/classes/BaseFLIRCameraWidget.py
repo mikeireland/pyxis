@@ -6,11 +6,12 @@ import numpy as np
 import cv2
 from RawWidget import RawWidget
 from sliders import FloatSlider
+from client_socket import ClientSocket # Local fix 2026-12-08: FSM socket with a timeout
 
 try:
     from PyQt5.QtWidgets import QWidget, QPushButton, QHBoxLayout, \
         QVBoxLayout, QGridLayout, QLabel, QLineEdit
-    from PyQt5.QtCore import QTimer, QPoint, Qt
+    from PyQt5.QtCore import QTimer, QPoint, Qt, QSize
     from PyQt5.QtGui import QPixmap, QImage, QPainter
 except:
     print("Please install PyQt5.")
@@ -23,7 +24,7 @@ class FeedLabel(QLabel):
     def __init__(self, img, point_ls, offset, owner=None):
         super(FeedLabel, self).__init__()
         self.pixmap = QPixmap(img)
-        self.dims = (100,100)
+        self.dims = QSize(100,100) # Local fix 2026-12-08: was a tuple; paintEvent calls .width()
         self.offset = offset
         self.point_ls = point_ls #List of points to draw over feed
         self.binning_flag = 0
@@ -189,13 +190,19 @@ class FeedWindow(QWidget):
 
 """ Main camera GUI class for FLIR cameras """
 class BaseFLIRCameraWidget(RawWidget):
+    FSM_TIMEOUT = 5000 # ms; reply timeout for commands to the FSM (Local fix 2026-12-08)
+
     def __init__(self, config, IP='127.0.0.1', parent=None):
 
         super(BaseFLIRCameraWidget,self).__init__(config,IP,parent)
 
-        context = zmq.Context()
-        self.fsm_socket = context.socket(zmq.REQ)
-        self.fsm_socket.connect(config["FSM_address"]) # Set by gui_main
+        # Local fix 2026-12-08: was a raw zmq REQ socket with no receive timeout, so Start Align
+        # (CoarseMetCameraWidget) froze the GUI forever when the FSM was down, and after one
+        # failure the REQ socket could not send again. ClientSocket has a timeout and rebuilds
+        # the socket after an error. FSM_address ("tcp://IP:port") is set by gui_main.
+        fsm_address = config.get("FSM_address", "tcp://127.0.0.1:4190")
+        fsm_ip, fsm_port = fsm_address.split("://", 1)[-1].rsplit(":", 1)
+        self.fsm_socket = ClientSocket(IP=fsm_ip, Port=fsm_port, TIMEOUT=self.FSM_TIMEOUT)
 
         self.feed_refresh_time = int(config["feed_refresh_time"]*1000)
         self.compression_param = config["compression_param"]
@@ -665,8 +672,9 @@ class BaseFLIRCameraWidget(RawWidget):
                 # Convert to QPoint 
                 width = int(self.width_edit.text())
                 height = int(self.height_edit.text())
-                self.alpha_t_point = QPoint(width/2 + float(alpha_t_pix["x"]), height/2 + float(alpha_t_pix["y"]))
-                self.expected_alpha_t_point = QPoint(width/2. + float(expected_alpha_t_pix["x"]), height/2. + float(expected_alpha_t_pix["y"]))
+                # Local fix 2026-12-08: QPoint needs ints in PyQt5 5.15 (floats raised TypeError every frame)
+                self.alpha_t_point = QPoint(int(round(width/2 + float(alpha_t_pix["x"]))), int(round(height/2 + float(alpha_t_pix["y"]))))
+                self.expected_alpha_t_point = QPoint(int(round(width/2. + float(expected_alpha_t_pix["x"]))), int(round(height/2. + float(expected_alpha_t_pix["y"]))))
                 # print(f"Alpha_t: {self.alpha_t_point}, Expected alpha_t: {self.expected_alpha_t_point}",
                 #     time.strftime("%Y-%m-%d %H:%M:%S"))
                 self.feed_window.cam_feed.repaint()

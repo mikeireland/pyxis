@@ -2,6 +2,7 @@
 from __future__ import print_function, division
 from client_socket import ClientSocket
 import json
+import math # Local fix 2026-12-08: read_number
 
 try:
     from PyQt5.QtWidgets import QWidget, QPushButton, QHBoxLayout, \
@@ -143,6 +144,22 @@ class RawWidget(QWidget):
                 self.response_label.append("Failure!")
         self.line_edit.setText("%s."%self.prefix)
 
+
+    def read_number(self, source, name, kind=float):
+        """Local fix 2026-12-08: read a number typed in a text box (a QLineEdit or a string).
+        Returns the number, or None after writing a message in the response box, so callers can
+        send nothing on bad input instead of raising ValueError inside a Qt slot (which used to
+        abort the whole GUI)."""
+        text = source.text() if hasattr(source, "text") else str(source)
+        try:
+            value = kind(text.strip())
+            if not math.isfinite(value):
+                raise ValueError(text)
+            return value
+        except (ValueError, TypeError, OverflowError):
+            kind_name = "a whole number" if kind is int else "a number"
+            self.response_label.append("Not sent: %s must be %s (got '%s')." % (name, kind_name, text))
+            return None
 
     """ Send a command to the server; parses the response and returns it """
     def send_to_server_with_response(self, text):
