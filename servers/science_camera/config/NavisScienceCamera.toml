@@ -28,8 +28,8 @@ IP = "192.168.1.3"
 	
 [ScienceCamera]
 CA_port = "4101" #Chief aux port
-TS_IP = "192.168.1.4" #Target server IP
-TS_port = "4203" #Target server port
+TS_IP = "192.168.1.3" #Target server IP (on Navis since 2026-12-07; was Dextra 192.168.1.4)
+TS_port = "4130" #Target server port (was 4203 on Dextra)
 P2VM_file = "config/P2VM_calibration.csv" # File to save and read P2VM calibrations to
 tracking_period = 100 #ms per step
 scanning_period = 200 #ms per step

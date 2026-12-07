@@ -10,5 +10,6 @@ screen -t ScienceCamera bash -c "cd ~/pyxis/servers/science_camera; bin/SciCamSe
 screen -t PlateSolver bash -c "cd ~/pyxis/servers/plate_solver; python3 run_plate_solver.py Navis_astrometry.toml; exec bash"
 screen -t Auxillary bash -c "cd ~/pyxis/servers/chief_actuator_control; cat ~/pyxis/screen_configs/pw | sudo -S -u pyxisuser2 bin/ChiefAuxServer config/NavisAuxConfig.toml; exec bash"
 screen -t Robot bash -c "cd ~/pyxis/servers/robot_controller; cat ~/pyxis/screen_configs/pw | sudo -S -u pyxisuser2 bin/robot_driver config/NavisRobotControl.toml; exec bash"
+screen -t Target bash -c "cd ~/pyxis/servers/target_server; bin/TargetServer config/NavisTargetConfig.toml; exec bash"
 screen -t FSM bash -c "cd ~/pyxis/gui; ~/miniconda3/bin/python fsm.py; exec bash"
 screen -t Shell bash -c "cd ~/pyxis/servers; exec bash"

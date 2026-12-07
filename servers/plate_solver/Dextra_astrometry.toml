@@ -4,8 +4,8 @@ IP = "192.168.1.4"
 camera_port = "4202"
 camera_port_name = "CST"
 robot_control_port = "4200"
-target_IP = "192.168.1.4" #Target server runs on Dextra
-target_port = "4203"
+target_IP = "192.168.1.3" #Target server runs on Navis (moved from Dextra 192.168.1.4, 2026-12-07)
+target_port = "4130" #was 4203 when the target server ran on Dextra
 platesolver_port = "4207"
 
 platesolver_index = 0 #Make this 1 to correct for the tip/tilt drift

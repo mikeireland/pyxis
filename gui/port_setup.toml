@@ -145,7 +145,7 @@
 
     [Navis.TargetControl] 
     tab_name = "Target"
-    name = "TargetControl" # Internal identifier 
+    name = "NavisTargetControl" # Internal identifier 
     prefix = "TS" # Server class prefix
     port = "4130"
     description = "Navis Target selector (move to FSM?)" 
@@ -191,7 +191,7 @@
 
     [Dextra.TargetControl]
     tab_name = "Target" 
-    name = "TargetControl" # Internal identifier
+    name = "DextraTargetControl" # Internal identifier
     prefix = "TS" # Server class prefix
     port = "4203"
     description = "Dextra Target selector (move to FSM?)"
@@ -254,7 +254,7 @@
 
 #    [Sinistra.TargetControl]
 #    tab_name = "Target"
-#    name = "TargetControl" # Internal identifier
+#    name = "SinistraTargetControl" # Internal identifier
 #    prefix = "TS" # Server class prefix
 #    port = "4303"
 #    description = "Sinistra Target selector (move to FSM?)"
