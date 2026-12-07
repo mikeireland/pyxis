@@ -1,4 +1,5 @@
 #include <mutex>
+#include "RobotStates.h"
 
 constexpr double PI = 3.14159265358979323846;
 constexpr double DEG_TO_RAD = PI / 180.0;
@@ -43,29 +44,17 @@ struct Doubles
     double z = 0;
 };
 
-#define ST_IDLE 0
-#define ST_READY_TO_SLEW 1
-#define ST_SLEW_BLIND 2
-#define ST_SLEW_CLOSE 3
-#define ST_CENTROIDING 4
-#define ST_ERROR 5
-
-
 // Status that can be returned through the server
 struct Status {
 	double roll, pitch; // Current roll and pitch angles from accelerometers.
     int delta_motors[7] = {0, 0, 0, 0, 0, 0, 0}; // Motor delta-steps
-    int loop_status, loop_counter;
-    int st_status = ST_IDLE; 
+    GssState loop_status = GssState::ROBOT_IDLE; // RC GSS
+    int loop_counter = 0;
+    StState st_status = StState::ST_IDLE; // RC ST
 };
 
 // The header for robotThread.cpp, which contains the main robot loop
-#define ROBOT_IDLE 1
-#define ROBOT_TRANSLATE 2
-#define ROBOT_RESONANCE 3
-#define ROBOT_TRACK 4
-#define ROBOT_DISCONNECT 5
-extern int GLOBAL_SERVER_STATUS;
+extern GssState GLOBAL_SERVER_STATUS; // RC GSS
 extern bool GLOBAL_STATUS_CHANGED;
 extern int loop_counter;
 extern Velocities g_vel, g_zero_vel;

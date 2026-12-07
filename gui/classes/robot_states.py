@@ -2,7 +2,8 @@
 Robot Control (RC) server state names, shared by the GUI and the FSM.
 
 Names follow Olivia Anderson's ENGN4712 final report (2026). The numbers must match
-the #defines in servers/robot_controller/include/Globals.h.
+the enums in servers/robot_controller/include/RobotStates.h. RC.status also
+returns the names directly, as "gss_state" and "st_state".
 """
 
 # RC GSS (Global Server State): the RC server's "loop_status"

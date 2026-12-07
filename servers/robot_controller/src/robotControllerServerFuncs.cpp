@@ -17,6 +17,7 @@ The commander-facing part of the robot controller (there is no header file):
 #include <commander/commander.h>
 #include <time.h>
 #include <vector>
+#include <stdexcept>
 #include "Globals.h"
 
 
@@ -29,7 +30,7 @@ string g_filename = "state_file.csv";
 // Status of 2 angles, 7 offsets and loop status. Initialised to zero.
 Status g_status = {0.0, 0.0, 
                    {0, 0, 0, 0, 0, 0, 0}, // delta_motors
-                   ROBOT_IDLE, 0, ST_IDLE}; // loop_status and loop_counter
+                   GssState::ROBOT_IDLE, 0, StState::ST_IDLE}; // loop_status, loop_counter, st_status
 std::mutex GLOB_STATUS_LOCK;
 
 std::thread robot_controller_thread;
@@ -90,7 +91,7 @@ void watchdog() {
 		// inner loop, while not disconnecting, check robot thread active
 		// if not active, kill, restart
 		// sleep 100ms
-	while(GLOBAL_SERVER_STATUS!=ROBOT_DISCONNECT) {
+	while(GLOBAL_SERVER_STATUS!=GssState::ROBOT_DISCONNECT) {
 		if (alive_counter==last_alive_counter) {
 			cout << "killing\n";
 			pthread_cancel(robot_controller_thread.native_handle());
@@ -131,7 +132,7 @@ struct RobotControlServer {
 	Start the robot loop (via the watchdog thread) in ROBOT_IDLE.
 	*/
     int start_robot_loop() {
-        GLOBAL_SERVER_STATUS = ROBOT_IDLE;
+        GLOBAL_SERVER_STATUS = GssState::ROBOT_IDLE;
         GLOBAL_STATUS_CHANGED = true;
         // If the watchdog (and so the robot loop) is already running, only reset to ROBOT_IDLE.
         // Check the thread itself, not the state: RC.stop or RC.translate can set the state
@@ -152,7 +153,7 @@ struct RobotControlServer {
         g_vel = g_zero_vel;
         g_ygain = 0;
         g_egain=0;
-        GLOBAL_SERVER_STATUS = ROBOT_TRANSLATE;
+        GLOBAL_SERVER_STATUS = GssState::ROBOT_TRANSLATE;
         GLOBAL_STATUS_CHANGED = true;
         return 0;
     }
@@ -168,7 +169,7 @@ struct RobotControlServer {
         g_vel.pitch = pitch_val;
         g_vel.el = el_val;
         GLOBAL_STATUS_CHANGED = true;
-        GLOBAL_SERVER_STATUS = ROBOT_TRANSLATE;
+        GLOBAL_SERVER_STATUS = GssState::ROBOT_TRANSLATE;
     }
 
     void resonance_robot(double vel, double x_val, double y_val, double z_val, double roll_val, double pitch_val, double yaw_val) {
@@ -180,7 +181,7 @@ struct RobotControlServer {
         g_vel.yaw = yaw_val;
         g_vel.pitch = pitch_val;
         GLOBAL_STATUS_CHANGED = true;
-        GLOBAL_SERVER_STATUS = ROBOT_RESONANCE;
+        GLOBAL_SERVER_STATUS = GssState::ROBOT_RESONANCE;
     }
     
     void change_file(string file) {
@@ -200,12 +201,12 @@ struct RobotControlServer {
         g_az = az_offset_deg * 3600.0; // Convert back to arcseconds
         // If the Star Tracker is in waiting state and the robot is tracking, set the robot velocity, set the 
         // target step counts, and set the Star Tracker state to MOVING.
-        if ((g_status.st_status == ST_READY_TO_SLEW) && (GLOBAL_SERVER_STATUS == ROBOT_TRACK)) {    
+        if ((g_status.st_status == StState::ST_READY_TO_SLEW) && (GLOBAL_SERVER_STATUS == GssState::ROBOT_TRACK)) {    
             // If we are less than 1800 arcsec away in both axes (0.5 degrees), we move to traking mode right away.
             if ((std::abs(g_az) < 1800) && (std::abs(g_alt) < 1800))
             {
                 std::lock_guard<std::mutex> lock(GLOB_STATUS_LOCK);
-                g_status.st_status = ST_SLEW_CLOSE; 
+                g_status.st_status = StState::ST_SLEW_CLOSE; 
                 std::cout << "RobotControllerServer: Star Tracker angles are less than 0.5deg, moving to tracking mode.\n";
                 return;
             }
@@ -233,12 +234,12 @@ struct RobotControlServer {
 
             // Lock the mutex to ensure thread safety
             std::lock_guard<std::mutex> lock(GLOB_STATUS_LOCK);
-            g_status.st_status = ST_SLEW_BLIND;
+            g_status.st_status = StState::ST_SLEW_BLIND;
             std::cout << "Yaw: current steps = " << current_yaw_steps
                     << ", target steps = " << g_yaw_target << std::endl;
             std::cout << "Elevation: current steps = " << g_status.delta_motors[6]
                     << ", target steps = " << g_el_target << std::endl;
-            std::cout << "Current star tracker status is:" << g_status.st_status << std::endl;
+            std::cout << "Current star tracker status is:" << to_string(g_status.st_status) << std::endl;
         }
     }
 
@@ -266,7 +267,7 @@ struct RobotControlServer {
         g_vel.pitch = pitch_val;
         g_vel.el = el_val;
         GLOBAL_STATUS_CHANGED = true;
-        GLOBAL_SERVER_STATUS = ROBOT_TRACK;
+        GLOBAL_SERVER_STATUS = GssState::ROBOT_TRACK;
     }
 
 	// Set everything to zero and stop threads.
@@ -274,7 +275,7 @@ struct RobotControlServer {
         g_vel = g_zero_vel;
         g_ygain = 0;
 	    g_egain = 0;
-        GLOBAL_SERVER_STATUS = ROBOT_DISCONNECT;
+        GLOBAL_SERVER_STATUS = GssState::ROBOT_DISCONNECT;
         GLOBAL_STATUS_CHANGED = true;
         // Guard: join() on a thread that was never started throws std::system_error.
         if (watchdog_thread.joinable()) {
@@ -325,10 +326,14 @@ struct RobotControlServer {
     }
 
     void set_st_state(int state) {
-        // Set the Star Tracker state, which is used to control the robot's behaviour
-        // when the Star Tracker is in different states.
+        // Set the RC ST (Star Tracker) state, which controls the robot's behaviour
+        // in ROBOT_TRACK. Numbers are as in RobotStates.h; anything else is refused
+        // (commander returns the exception message as an error).
+        if (!is_valid_st_state(state)) {
+            throw std::invalid_argument("RC.set_st: invalid ST state " + std::to_string(state));
+        }
         std::lock_guard<std::mutex> lock(GLOB_STATUS_LOCK);
-        g_status.st_status = state;
+        g_status.st_status = static_cast<StState>(state);
     }
 
 	Status status(){
@@ -393,9 +398,9 @@ struct RobotControlServer {
         // Reset the elevation to vertical by calling receive_ST_angles.
         double arcsec_per_el_step = 0.090;
         double el_angle = g_status.delta_motors[6] * arcsec_per_el_step * ARCSEC_TO_RAD;
-        GLOBAL_SERVER_STATUS = ROBOT_TRACK;
+        GLOBAL_SERVER_STATUS = GssState::ROBOT_TRACK;
         GLOBAL_STATUS_CHANGED = true;
-        g_status.st_status = ST_READY_TO_SLEW;
+        g_status.st_status = StState::ST_READY_TO_SLEW;
         receive_ST_angles(0.0, -el_angle, 0.0);
         std::cout << "Setting elevation to 90 degrees" << std::endl;
 }
@@ -410,9 +415,11 @@ namespace nlohmann {
             j = json{{"roll", L.roll},
 			{"pitch", L.pitch},
             {"delta_motors", L.delta_motors},
-            {"loop_status", L.loop_status},
+            {"loop_status", static_cast<int>(L.loop_status)}, // RC GSS number
+            {"gss_state", to_string(L.loop_status)},          // RC GSS name
             {"loop_counter", L.loop_counter},
-            {"st_status", L.st_status} 
+            {"st_status", static_cast<int>(L.st_status)},     // RC ST number
+            {"st_state", to_string(L.st_status)}              // RC ST name
             };
         }
 
@@ -420,9 +427,9 @@ namespace nlohmann {
 			j.at("roll").get_to(L.roll);
 			j.at("pitch").get_to(L.pitch);
             j.at("delta_motors").get_to(L.delta_motors);
-            j.at("loop_status").get_to(L.loop_status);
+            L.loop_status = static_cast<GssState>(j.at("loop_status").get<int>());
             j.at("loop_counter").get_to(L.loop_counter);
-            j.at("st_status").get_to(L.st_status);
+            L.st_status = static_cast<StState>(j.at("st_status").get<int>());
         }
     };
 

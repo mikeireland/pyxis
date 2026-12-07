@@ -17,7 +17,7 @@ using std::chrono::steady_clock;
 using std::chrono::duration_cast;
 using std::chrono::microseconds;
 
-int GLOBAL_SERVER_STATUS = 1;
+GssState GLOBAL_SERVER_STATUS = GssState::ROBOT_IDLE;
 int loop_counter = 0;
 bool GLOBAL_STATUS_CHANGED = false;
 
@@ -356,7 +356,7 @@ void track() {
 	UpdateStepCounts();
 	
 	// Now that we have updated steps, if we are in ST_SLEW_BLIND, lets see if we are close enough to the target.
-	if (g_status.st_status == ST_SLEW_BLIND) {
+	if (g_status.st_status == StState::ST_SLEW_BLIND) {
 		// First check elevation. !!! Qianhui check signs. Also we should stop when we are close enough to the target.
 		if ( (g_vel.el > 0.0) && (g_status.delta_motors[6] <= g_el_target) ) {
 			// Print out the current elevation target and delta_motors[6] for debugging.
@@ -376,7 +376,7 @@ void track() {
 		// If both velocities have been set to zero, we are done with our big movement.
 		// Set integral term sums to zero!
 		if ( (g_vel.el == 0.0) && (g_vel.yaw == 0.0) ) {
-			g_status.st_status = ST_SLEW_CLOSE;
+			g_status.st_status = StState::ST_SLEW_CLOSE;
 			g_ysum = 0.0;
 			g_esum = 0.0;
 		}
@@ -390,7 +390,7 @@ void track() {
 	pitch_error = g_pitch_target - g_status.pitch;
 
 	// the constant on the following line is arc-seconds per radian.
-	if (g_status.st_status == ST_SLEW_CLOSE) is_tracking = 1.0;
+	if (g_status.st_status == StState::ST_SLEW_CLOSE) is_tracking = 1.0;
 	double elevation_target = ARCSEC_TO_RAD*saturation(g_vel.el + 
 		is_tracking*(g_egain*(g_alt+g_alt_off) + g_eint*g_esum));
 	velocity_target.x = 0.001*g_vel.velocity*g_vel.x;
@@ -512,19 +512,19 @@ int robot_loop() {
 		global_timepoint = duration_cast<microseconds>(time_point_current-time_point_start).count();
 
 		switch(GLOBAL_SERVER_STATUS) {
-			case ROBOT_IDLE:
+			case GssState::ROBOT_IDLE:
 				usleep(10);
 				break;
-			case ROBOT_TRANSLATE:
+			case GssState::ROBOT_TRANSLATE:
 				translate();
 				break;
-			case ROBOT_RESONANCE:
+			case GssState::ROBOT_RESONANCE:
 				unambig();
 				break;
-			case ROBOT_TRACK:
+			case GssState::ROBOT_TRACK:
 				track();
 				break;
-			case ROBOT_DISCONNECT:
+			case GssState::ROBOT_DISCONNECT:
 			    std::cout << "disconnecting\n";
 			    translate();
 			    closed_loop_enable_flag = false;
