@@ -67,6 +67,12 @@ extern double g_az_off;
 extern double g_alt_off;
 extern double g_yaw_target;
 extern double g_el_target;
+// Local fix 2026-12-08: end time of the current blind slew (steady_clock seconds; the slew is
+// stopped if it has not reached its target by then), and whether it should end in ST_IDLE
+// (set_el_90) instead of ST_SLEW_CLOSE.
+extern double g_slew_deadline_s;
+extern bool g_slew_end_idle;
+double steady_seconds();
 
 // Log filename
 extern std::string g_filename;

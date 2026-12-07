@@ -11,7 +11,13 @@ double VelocityBytesToPhysicalDouble(unsigned char byte0, unsigned char byte1) {
 
 //Opposite of the above
 void PhysicalDoubleToVelocityBytes(double velocity, unsigned char *byte0_ptr, unsigned char *byte1_ptr) {
-  short int v_temp = (short int) ((velocity*32677.0)/0.015);
+  // Local fix 2026-12-08: clamp to the signed 16-bit range before the cast. Above full scale
+  // (0.015 m/s, or 0.015 rad/s = 3094"/s for the goniometer) the cast used to wrap around and
+  // send a large velocity of the OPPOSITE sign (e.g. +3600"/s elevation became raw -27515).
+  double v_scaled = (velocity*32677.0)/0.015;
+  if (v_scaled > 32767.0) v_scaled = 32767.0;
+  if (v_scaled < -32767.0) v_scaled = -32767.0;
+  short int v_temp = (short int) v_scaled;
   *byte0_ptr = (v_temp >> 8)&0xFF;
   *byte1_ptr = (v_temp >> 0)&0xFF;
 }

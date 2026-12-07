@@ -145,7 +145,15 @@ struct ChiefAuxServer {
         teensy_port.Request(SETSDC);
         teensy_port.SendAllRequests();
 
+        // Local fix 2026-12-08: give up after 120 s (the move itself is 450000 x 100 us = 45 s).
+        // Before, a limit switch that was never reached (or replies that never arrived) kept
+        // this loop - and with it the whole chief aux server - going for ever.
+        int waited_s = 0;
         while (true){
+            if (waited_s >= 120){
+                return "Fine stage NOT homed: the home limit switch was not reached within 120 s.";
+            }
+            waited_s++;
             sleep(1); // Sleep while moving
             
             // Request current position
@@ -386,6 +394,10 @@ struct ChiefAuxServer {
         uint8_t ret_val;
         double V_to_PWM = 256/(V_max - V_min); // Conversion factor
         long temp = lround(V_to_PWM*(voltage-V_min)); // Convert
+        // Local fix 2026-12-08: from ~99.8 V up this gave 256, which became 0 (= V_min) as uint8:
+        // a tip/tilt servo reaching its upper limit sent the piezo to the bottom of its range.
+        if (temp > 255) temp = 255;
+        if (temp < 0) temp = 0;
         ret_val = (uint8_t) temp; // to uint8
         return ret_val;
     }

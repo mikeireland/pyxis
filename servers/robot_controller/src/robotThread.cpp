@@ -190,6 +190,10 @@ void UpdateBFFVelocityAngle(double x, double y, double z, double r, double p, do
 // Move a single actuator (index 0, 1, or 2) at the given velocity (in m/s).
 // The other two actuators are set to zero.
 void MoveSingleActuator(int actuator_index, double velocity) {
+    if (teensy_port == nullptr) { // Local fix 2026-12-08: before RC.start this crashed the server
+        std::cerr << "MoveSingleActuator: robot loop not started (RC.start), no Teensy link." << std::endl;
+        return;
+    }
     if (actuator_index < 0 || actuator_index >= Comms::kNumActuators) {
         std::cerr << "Invalid actuator index: " << actuator_index << std::endl;
         return;
@@ -206,6 +210,10 @@ void MoveSingleActuator(int actuator_index, double velocity) {
 // Move a single motor (index 0, 1, or 2) at the given velocity (in m/s).
 // The other two motors are set to zero.
 void MoveSingleMotor(int motor_index, double velocity) {
+    if (teensy_port == nullptr) { // Local fix 2026-12-08: before RC.start this crashed the server
+        std::cerr << "MoveSingleMotor: robot loop not started (RC.start), no Teensy link." << std::endl;
+        return;
+    }
     if (motor_index < 0 || motor_index >= Comms::kNumMotors) {
         std::cerr << "Invalid actuator index: " << motor_index << std::endl;
         return;
@@ -313,12 +321,15 @@ void track() {
 	// Now that we have updated steps, if we are in ST_SLEW_BLIND, lets see if we are close enough to the target.
 	if (g_status.st_status == StState::ST_SLEW_BLIND) {
 		// First check elevation. !!! Qianhui check signs. Also we should stop when we are close enough to the target.
-		if ( (g_vel.el > 0.0) && (g_status.delta_motors[6] <= g_el_target) ) {
+		// Local fix 2026-12-08: a positive elevation velocity makes the step count go UP (see
+		// receive_ST_angles); the old test assumed the opposite, which was only true because the
+		// 16-bit velocity wrapped around.
+		if ( (g_vel.el > 0.0) && (g_status.delta_motors[6] >= g_el_target) ) {
 			// Print out the current elevation target and delta_motors[6] for debugging.
 			std::cout << "Elevation target: " << g_el_target << ", current steps: " << g_status.delta_motors[6] << '\n';
-			// Set the elevation velocity to zero.	
-			g_vel.el = 0.0;	
-		} else if ( (g_vel.el < 0.0) && (g_status.delta_motors[6] >= g_el_target) ) {
+			// Set the elevation velocity to zero.
+			g_vel.el = 0.0;
+		} else if ( (g_vel.el < 0.0) && (g_status.delta_motors[6] <= g_el_target) ) {
 			g_vel.el = 0.0;
 		}
 		// Now check yaw.
@@ -328,10 +339,24 @@ void track() {
 		} else if ( (g_vel.yaw < 0.0) && (current_yaw_steps >= g_yaw_target) ) {
 			g_vel.yaw = 0.0;
 		}
+		// Local fix 2026-12-08: stop a slew that is taking far too long (see receive_ST_angles).
+		if ( ((g_vel.el != 0.0) || (g_vel.yaw != 0.0)) && (steady_seconds() > g_slew_deadline_s) ) {
+			std::cout << "WARNING: blind slew did not reach its target in time (elevation steps "
+				<< g_status.delta_motors[6] << " -> " << g_el_target << ", yaw steps "
+				<< current_yaw_steps << " -> " << g_yaw_target << "). Stopping it.\n";
+			g_vel.el = 0.0;
+			g_vel.yaw = 0.0;
+		}
 		// If both velocities have been set to zero, we are done with our big movement.
 		// Set integral term sums to zero!
 		if ( (g_vel.el == 0.0) && (g_vel.yaw == 0.0) ) {
-			g_status.st_status = StState::ST_SLEW_CLOSE;
+			// Local fix 2026-12-08: also forget the offsets measured before the slew. Otherwise
+			// the closed loop applied the whole original offset a second time until a new
+			// plate solve arrived (images during a 1 deg/s slew are smeared and do not solve).
+			g_az = 0.0;
+			g_alt = 0.0;
+			g_status.st_status = g_slew_end_idle ? StState::ST_IDLE : StState::ST_SLEW_CLOSE;
+			g_slew_end_idle = false;
 			g_ysum = 0.0;
 			g_esum = 0.0;
 		}
@@ -363,8 +388,13 @@ void track() {
 		is_tracking*(g_ygain*(g_az + g_az_off) + g_yint*g_ysum));
 	
 	// This is an integral term, i.e. a sum.
-	g_esum += 0.001*(g_alt + g_alt_off);
-	g_ysum += 0.001*(g_az + g_az_off);
+	// Local fix 2026-12-08: only while the closed loop is on. Before, the sums grew all the
+	// time in ROBOT_TRACK (levelling, waiting in READY_TO_SLEW) from a stale offset - g_alt
+	// starts at 60" - and the whole sum was applied the moment tracking started.
+	if (is_tracking > 0.0) {
+		g_esum += 0.001*(g_alt + g_alt_off);
+		g_ysum += 0.001*(g_az + g_az_off);
+	}
 				
 	// This requests accelerations and step counts (other parts commented out)
 	RequestAccelerations();

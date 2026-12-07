@@ -12,6 +12,9 @@ The commander-facing part of the robot controller (there is no header file):
 */
 #include <iostream>
 #include <thread>
+#include <chrono>
+#include <algorithm>
+#include <cmath>
 #include <string>
 #include <pthread.h>
 #include <commander/commander.h>
@@ -70,6 +73,11 @@ double g_alt_off = 0.0;
 
 double g_yaw_target = 0.0;
 double g_el_target = 0.0;
+double g_slew_deadline_s = 0.0; // Local fix 2026-12-08, see Globals.h
+bool g_slew_end_idle = false;
+double steady_seconds() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
 struct Movements {
     double x;
@@ -189,7 +197,14 @@ struct RobotControlServer {
     }
 
     void receive_ST_angles(double azimuth, double altitude, double pos_angle) {
-    	// Receives the star-tracker angles in arcseconds and stores them in 
+        handle_ST_angles(azimuth, altitude, pos_angle, false);
+    }
+
+    // Local fix 2026-12-08: the body of receive_ST_angles, with force_blind_slew for set_el_90:
+    // always slew to the target (no "< 0.5 deg -> closed loop" shortcut, since nothing
+    // measures the elevation afterwards) and end in ST_IDLE.
+    void handle_ST_angles(double azimuth, double altitude, double pos_angle, bool force_blind_slew) {
+    	// Receives the star-tracker angles in arcseconds and stores them in
     	// global variables az, alt and pos
 	    g_az = 206265.0*azimuth;
 	    g_alt = 206265.0*altitude;
@@ -203,10 +218,13 @@ struct RobotControlServer {
         // target step counts, and set the Star Tracker state to MOVING.
         if ((g_status.st_status == StState::ST_READY_TO_SLEW) && (GLOBAL_SERVER_STATUS == GssState::ROBOT_TRACK)) {    
             // If we are less than 1800 arcsec away in both axes (0.5 degrees), we move to traking mode right away.
-            if ((std::abs(g_az) < 1800) && (std::abs(g_alt) < 1800))
+            if ((std::abs(g_az) < 1800) && (std::abs(g_alt) < 1800) && !force_blind_slew)
             {
                 std::lock_guard<std::mutex> lock(GLOB_STATUS_LOCK);
-                g_status.st_status = StState::ST_SLEW_CLOSE; 
+                g_status.st_status = StState::ST_SLEW_CLOSE;
+                g_ysum = 0.0; // Local fix 2026-12-08: start the integral terms afresh, as after a blind slew
+                g_esum = 0.0;
+                g_slew_end_idle = false;
                 std::cout << "RobotControllerServer: Star Tracker angles are less than 0.5deg, moving to tracking mode.\n";
                 return;
             }
@@ -225,12 +243,31 @@ struct RobotControlServer {
             // We need to know arcseconds per step for elevation.
             double arcsec_per_el_step = 0.090;
             g_el_target = g_status.delta_motors[6] + g_alt / arcsec_per_el_step;
-            if (g_alt > 1800)
-                g_vel.el = -3600; 
-            else if (g_alt < -1800)
-                g_vel.el = 3600; 
+            // Local fix 2026-12-08: the elevation velocity used to be -3600 for g_alt > 1800 and
+            // +3600 for g_alt < -1800. 3600"/s is above the goniometer's full scale (3094"/s),
+            // so the 16-bit velocity wrapped around and the motor actually ran at ~2605"/s in
+            // the OPPOSITE direction to the sign written here; the end-of-slew test in track()
+            // was written for that. A positive elevation velocity makes the elevation step
+            // count go UP (firmware: step +1 when the raw velocity is > 0), and the target
+            // above is current + g_alt/0.090, so the velocity must have the sign of g_alt.
+            // This keeps the direction and (almost) the speed the robot really moved with
+            // before (raw 27515 -> 2600"/s gives raw 27387), but no longer relies on the wrap.
+            const double blind_slew_el_rate = 2600.0; // arcsec/s, must stay below 3094
+            const double el_threshold = force_blind_slew ? 0.0 : 1800.0; // Local fix 2026-12-08
+            if (g_alt > el_threshold)
+                g_vel.el = blind_slew_el_rate;
+            else if (g_alt < -el_threshold)
+                g_vel.el = -blind_slew_el_rate;
             else
                 g_vel.el = 0.0;
+
+            // Local fix 2026-12-08: a slew that has not reached its target after twice the time
+            // it should take, plus 10 s, is stopped in track() (e.g. step counts frozen because
+            // the Teensy link failed - nothing else would end it).
+            double expected_s = std::max(std::abs(g_vel.yaw) > 0 ? std::abs(g_az)/3600.0 : 0.0,
+                                         std::abs(g_vel.el) > 0 ? std::abs(g_alt)/blind_slew_el_rate : 0.0);
+            g_slew_deadline_s = steady_seconds() + 2.0*expected_s + 10.0;
+            g_slew_end_idle = force_blind_slew;
 
             // Lock the mutex to ensure thread safety
             std::lock_guard<std::mutex> lock(GLOB_STATUS_LOCK);
@@ -401,7 +438,11 @@ struct RobotControlServer {
         GLOBAL_SERVER_STATUS = GssState::ROBOT_TRACK;
         GLOBAL_STATUS_CHANGED = true;
         g_status.st_status = StState::ST_READY_TO_SLEW;
-        receive_ST_angles(0.0, -el_angle, 0.0);
+        // Local fix 2026-12-08: always a blind slew that ends in ST_IDLE. Before, a small angle
+        // went straight to closed loop with this one elevation error held for ever (nothing
+        // updates it), and after a large one the closed loop re-applied the whole original
+        // error: with a non-zero elevation gain the goniometer ran on to its end stop.
+        handle_ST_angles(0.0, -el_angle, 0.0, true);
         std::cout << "Setting elevation to 90 degrees" << std::endl;
 }
 
