@@ -4,8 +4,9 @@ with required utility function.
 
 TODO: Find if everything here is actually needed, and if not, remove it. The code has been copied from the original robot controller, and some of it is not used.
 */
-#include "SerialPort.h"
+#include "TeensyLink.h"
 #include "Globals.h"
+#include <chrono>
 #include <iostream>
 #include <cmath>
 #include <fstream>
@@ -22,7 +23,7 @@ int loop_counter = 0;
 bool GLOBAL_STATUS_CHANGED = false;
 
 // A pointer to the teensy port, which is used to communicate with the Teensy
-Comms::SerialPort *teensy_port=nullptr;
+Comms::TeensyLink *teensy_port=nullptr;
 
 // Timing. Is all of this needed?
 auto time_point_start = steady_clock::now();
@@ -46,36 +47,26 @@ double roll_estimate_filtered_ = 0.0;
 bool resonance_enable_flag = true; 
 
 void PassAccelBytesToLeveller() {
-	leveller.acc0_latest_measurements_.x = AccelerationBytesToPhysicalDouble(teensy_port->accelerometer0_in_.x[0],teensy_port->accelerometer0_in_.x[1]);
-	leveller.acc0_latest_measurements_.y = AccelerationBytesToPhysicalDouble(teensy_port->accelerometer0_in_.y[0],teensy_port->accelerometer0_in_.y[1]);
-	leveller.acc0_latest_measurements_.z = -AccelerationBytesToPhysicalDouble(teensy_port->accelerometer0_in_.z[0],teensy_port->accelerometer0_in_.z[1]);
-	leveller.acc1_latest_measurements_.x = AccelerationBytesToPhysicalDouble(teensy_port->accelerometer1_in_.x[0],teensy_port->accelerometer1_in_.x[1]);
-	leveller.acc1_latest_measurements_.y = AccelerationBytesToPhysicalDouble(teensy_port->accelerometer1_in_.y[0],teensy_port->accelerometer1_in_.y[1]);
-	leveller.acc1_latest_measurements_.z = -AccelerationBytesToPhysicalDouble(teensy_port->accelerometer1_in_.z[0],teensy_port->accelerometer1_in_.z[1]);
-	leveller.acc2_latest_measurements_.x = AccelerationBytesToPhysicalDouble(teensy_port->accelerometer2_in_.x[0],teensy_port->accelerometer2_in_.x[1]);
-	leveller.acc2_latest_measurements_.y = AccelerationBytesToPhysicalDouble(teensy_port->accelerometer2_in_.y[0],teensy_port->accelerometer2_in_.y[1]);
-	leveller.acc2_latest_measurements_.z = -AccelerationBytesToPhysicalDouble(teensy_port->accelerometer2_in_.z[0],teensy_port->accelerometer2_in_.z[1]);
+	// Levelling uses accelerometers 0-2. z is negated so that gravity is measured downwards.
+	Doubles* latest[3] = {&leveller.acc0_latest_measurements_,
+						  &leveller.acc1_latest_measurements_,
+						  &leveller.acc2_latest_measurements_};
+	for (int k = 0; k < 3; ++k) {
+		const Comms::AccelBytes& a = teensy_port->accelerometer_in_[k];
+		latest[k]->x = AccelerationBytesToPhysicalDouble(a.x[0], a.x[1]);
+		latest[k]->y = AccelerationBytesToPhysicalDouble(a.y[0], a.y[1]);
+		latest[k]->z = -AccelerationBytesToPhysicalDouble(a.z[0], a.z[1]);
+	}
 }
 
 void UpdateStepCounts(){
-	// Using BytesToInt from Decode.cpp, we convert the step counts from the Teensy to integers.
-	// This is very painful - code should be refactored to use a loop in the future!!!
-	// Update the step counts in the g_status struct.
+	// Convert the step counts from the Teensy to integers (BytesToInt from Decode.cpp)
+	// and store them in g_status.
 	std::lock_guard<std::mutex> lock(GLOB_STATUS_LOCK);
-	g_status.delta_motors[0] = BytesToInt(teensy_port->step_count0_in_[0], teensy_port->step_count0_in_[1],
-							  teensy_port->step_count0_in_[2], teensy_port->step_count0_in_[3]);
-	g_status.delta_motors[1] = BytesToInt(teensy_port->step_count1_in_[0], teensy_port->step_count1_in_[1],
-							  teensy_port->step_count1_in_[2], teensy_port->step_count1_in_[3]);
-	g_status.delta_motors[2] = BytesToInt(teensy_port->step_count2_in_[0], teensy_port->step_count2_in_[1],
-							  teensy_port->step_count2_in_[2], teensy_port->step_count2_in_[3]);
-	g_status.delta_motors[3] = BytesToInt(teensy_port->step_count3_in_[0], teensy_port->step_count3_in_[1],
-							  teensy_port->step_count3_in_[2], teensy_port->step_count3_in_[3]);
-	g_status.delta_motors[4] = BytesToInt(teensy_port->step_count4_in_[0], teensy_port->step_count4_in_[1],
-							  teensy_port->step_count4_in_[2], teensy_port->step_count4_in_[3]);
-	g_status.delta_motors[5] = BytesToInt(teensy_port->step_count5_in_[0], teensy_port->step_count5_in_[1],
-							  teensy_port->step_count5_in_[2], teensy_port->step_count5_in_[3]);
-	g_status.delta_motors[6] = BytesToInt(teensy_port->step_count6_in_[0], teensy_port->step_count6_in_[1],
-							  teensy_port->step_count6_in_[2], teensy_port->step_count6_in_[3]);
+	for (int k = 0; k < Comms::kNumStepCounters; ++k) {
+		const unsigned char* b = teensy_port->step_count_in_[k];
+		g_status.delta_motors[k] = BytesToInt(b[0], b[1], b[2], b[3]);
+	}
 }
 
 // Check the three accelerometer readings and drop out anyone that is too different from the others
@@ -112,16 +103,16 @@ void UpdateTarget() {
 	// !!! Qianhui !!!
 	acc_estimate_.x = robust_mean(-1*leveller.acc0_latest_measurements_.x,
 								   1*leveller.acc1_latest_measurements_.y,
-								   leveller.acc2_latest_measurements_.x, g_x_acc_offset0, g_x_acc_offset1, g_x_acc_offset2);
+								   leveller.acc2_latest_measurements_.x, g_config.x_acc_offset[0], g_config.x_acc_offset[1], g_config.x_acc_offset[2]);
 
 	acc_estimate_.y = robust_mean(-1*leveller.acc0_latest_measurements_.y,
 								   -1*leveller.acc1_latest_measurements_.x,
-								   leveller.acc2_latest_measurements_.y, g_y_acc_offset0, g_y_acc_offset1, g_y_acc_offset2);
+								   leveller.acc2_latest_measurements_.y, g_config.y_acc_offset[0], g_config.y_acc_offset[1], g_config.y_acc_offset[2]);
 
 	//We flip the sign on the z component so that gravity is measured downwards
 	acc_estimate_.z = robust_mean(leveller.acc0_latest_measurements_.z,
 								  leveller.acc1_latest_measurements_.z,
-								  leveller.acc2_latest_measurements_.z, g_z_acc_offset0, g_z_acc_offset1, g_z_acc_offset2);
+								  leveller.acc2_latest_measurements_.z, g_config.z_acc_offset[0], g_config.z_acc_offset[1], g_config.z_acc_offset[2]);
 
 	// Here we average the last 10 measurements.
 	for(int i = 1; i <= 9; i++) {
@@ -145,20 +136,16 @@ void UpdateTarget() {
 //Pull the three levelling accelerations from the device (21 Bytes of return data).
 //Accelerometers 3-5 exist in the protocol but are not read.
 void RequestAccelerations() {
-    teensy_port->Request(Acc0Wr);
-    teensy_port->Request(Acc1Wr);
-    teensy_port->Request(Acc2Wr);
+	for (int k = 0; k < 3; ++k) {
+		teensy_port->Request(Comms::kAccWr[k]);
+	}
 }
 
 //Pull all of the step counts from the device (35 Bytes of return data)
 void RequestStepCounts() {
-    teensy_port->Request(Step0Wr);
-    teensy_port->Request(Step1Wr);
-    teensy_port->Request(Step2Wr);
-    teensy_port->Request(Step3Wr);
-    teensy_port->Request(Step4Wr);
-    teensy_port->Request(Step5Wr);
-	teensy_port->Request(Step6Wr);
+	for (int k = 0; k < Comms::kNumStepCounters; ++k) {
+		teensy_port->Request(Comms::kStepWr[k]);
+	}
 }
 
 void UpdateBFFVelocityAngle(double x, double y, double z, double r, double p, double s, double e) {
@@ -173,94 +160,62 @@ void UpdateBFFVelocityAngle(double x, double y, double z, double r, double p, do
     actuator_velocity_target_.y = z + ACT_RADIUS*p;                     //Actuator 1
     actuator_velocity_target_.z = z + ACT_RADIUS*(- COS30*r - SIN30*p);
 	// The function below converts m/s to 15mm/s (the max speed) divided by 2^15 (the largest signed 2 byte int).
-    PhysicalDoubleToVelocityBytes(motor_velocity_target_.x,
-                                  &teensy_port->motor_velocities_out_.x[0],
-                                  &teensy_port->motor_velocities_out_.x[1]);
-    PhysicalDoubleToVelocityBytes(motor_velocity_target_.y,
-                                  &teensy_port->motor_velocities_out_.y[0],
-                                  &teensy_port->motor_velocities_out_.y[1]);
-    PhysicalDoubleToVelocityBytes(motor_velocity_target_.z,
-                                  &teensy_port->motor_velocities_out_.z[0],
-                                  &teensy_port->motor_velocities_out_.z[1]);
-    PhysicalDoubleToVelocityBytes(-actuator_velocity_target_.x,
-								  &teensy_port->actuator_velocities_out_.x[0],
-								  &teensy_port->actuator_velocities_out_.x[1]);
-	PhysicalDoubleToVelocityBytes(-actuator_velocity_target_.y,
-								  &teensy_port->actuator_velocities_out_.y[0],
-								  &teensy_port->actuator_velocities_out_.y[1]);
-	PhysicalDoubleToVelocityBytes(-actuator_velocity_target_.z,
-								  &teensy_port->actuator_velocities_out_.z[0],
-								  &teensy_port->actuator_velocities_out_.z[1]);
+	// Actuator velocities are negated.
+	const double motor[Comms::kNumMotors] = {motor_velocity_target_.x, motor_velocity_target_.y, motor_velocity_target_.z};
+	const double actuator[Comms::kNumActuators] = {actuator_velocity_target_.x, actuator_velocity_target_.y, actuator_velocity_target_.z};
+	for (int k = 0; k < Comms::kNumMotors; ++k) {
+		PhysicalDoubleToVelocityBytes(motor[k],
+									  &teensy_port->motor_velocity_out_[k][0],
+									  &teensy_port->motor_velocity_out_[k][1]);
+	}
+	for (int k = 0; k < Comms::kNumActuators; ++k) {
+		PhysicalDoubleToVelocityBytes(-actuator[k],
+									  &teensy_port->actuator_velocity_out_[k][0],
+									  &teensy_port->actuator_velocity_out_[k][1]);
+	}
 	PhysicalDoubleToVelocityBytes(e,
 								  &teensy_port->goniometer_velocity_out_[0],
 								  &teensy_port->goniometer_velocity_out_[1]);
-	teensy_port->Request(SetRaw0);
-    teensy_port->Request(SetRaw1);
-    teensy_port->Request(SetRaw2);
-    teensy_port->Request(SetRaw3);	
-	teensy_port->Request(SetRaw4);
-	teensy_port->Request(SetRaw5);	
-	teensy_port->Request(SetRaw6);	
+	// Same request order as before: motors, actuators, goniometer.
+	for (int k = 0; k < Comms::kNumMotors; ++k) {
+		teensy_port->Request(Comms::kSetRawMotor[k]);
+	}
+	for (int k = 0; k < Comms::kNumActuators; ++k) {
+		teensy_port->Request(Comms::kSetRawActuator[k]);
+	}
+	teensy_port->Request(SetRaw6);
 }
 
 
-// Move a single actuator (index 0, 1, or 2) at the given velocity (in m/s)
+// Move a single actuator (index 0, 1, or 2) at the given velocity (in m/s).
+// The other two actuators are set to zero.
 void MoveSingleActuator(int actuator_index, double velocity) {
-    // Zero velocities for all actuators
-    double actuator_velocities[3] = {0.0, 0.0, 0.0};
-    // Set the desired actuator's velocity
-    if (actuator_index >= 0 && actuator_index < 3) {
-        actuator_velocities[actuator_index] = velocity;
-    } else {
+    if (actuator_index < 0 || actuator_index >= Comms::kNumActuators) {
         std::cerr << "Invalid actuator index: " << actuator_index << std::endl;
         return;
     }
-
-    // Convert to bytes and queue the request for each actuator
-    PhysicalDoubleToVelocityBytes(actuator_velocities[0],
-            &teensy_port->actuator_velocities_out_.x[0],
-            &teensy_port->actuator_velocities_out_.x[1]);
-    teensy_port->Request(SetRaw3);
-	PhysicalDoubleToVelocityBytes(actuator_velocities[1],
-            &teensy_port->actuator_velocities_out_.y[0],
-            &teensy_port->actuator_velocities_out_.y[1]);
-    teensy_port->Request(SetRaw4);
-	PhysicalDoubleToVelocityBytes(actuator_velocities[2],
-            &teensy_port->actuator_velocities_out_.z[0],
-            &teensy_port->actuator_velocities_out_.z[1]);
-    teensy_port->Request(SetRaw5);
-    
-
+    for (int k = 0; k < Comms::kNumActuators; ++k) {
+        PhysicalDoubleToVelocityBytes(k == actuator_index ? velocity : 0.0,
+                &teensy_port->actuator_velocity_out_[k][0],
+                &teensy_port->actuator_velocity_out_[k][1]);
+        teensy_port->Request(Comms::kSetRawActuator[k]);
+    }
     teensy_port->SendAllRequests();
 }
 
-// Move a single motor (index 0, 1, or 2) at the given velocity (in m/s)
+// Move a single motor (index 0, 1, or 2) at the given velocity (in m/s).
+// The other two motors are set to zero.
 void MoveSingleMotor(int motor_index, double velocity) {
-    // Zero velocities for all actuators
-    double motor_velocities[3] = {0.0, 0.0, 0.0};
-    // Set the desired actuator's velocity
-    if (motor_index >= 0 && motor_index < 3) {
-        motor_velocities[motor_index] = velocity;
-    } else {
+    if (motor_index < 0 || motor_index >= Comms::kNumMotors) {
         std::cerr << "Invalid actuator index: " << motor_index << std::endl;
         return;
     }
-
-    // Convert to bytes and queue the request for each actuator
-    PhysicalDoubleToVelocityBytes(motor_velocities[0],
-            &teensy_port->motor_velocities_out_.x[0],
-            &teensy_port->motor_velocities_out_.x[1]);
-    teensy_port->Request(SetRaw0);
-	PhysicalDoubleToVelocityBytes(motor_velocities[1],
-            &teensy_port->motor_velocities_out_.y[0],
-            &teensy_port->motor_velocities_out_.y[1]);
-    teensy_port->Request(SetRaw1);
-	PhysicalDoubleToVelocityBytes(motor_velocities[2],
-            &teensy_port->motor_velocities_out_.z[0],
-            &teensy_port->motor_velocities_out_.z[1]);
-    teensy_port->Request(SetRaw2);
-    
-
+    for (int k = 0; k < Comms::kNumMotors; ++k) {
+        PhysicalDoubleToVelocityBytes(k == motor_index ? velocity : 0.0,
+                &teensy_port->motor_velocity_out_[k][0],
+                &teensy_port->motor_velocity_out_[k][1]);
+        teensy_port->Request(Comms::kSetRawMotor[k]);
+    }
     teensy_port->SendAllRequests();
 }
 
@@ -386,8 +341,8 @@ void track() {
 	// in arcseconds. 
 	g_status.roll = 3600*roll_estimate_filtered_;
 	g_status.pitch = 3600*pitch_estimate_filtered_;
-	roll_error = g_roll_target - g_status.roll;
-	pitch_error = g_pitch_target - g_status.pitch;
+	roll_error = g_config.roll_target - g_status.roll;
+	pitch_error = g_config.pitch_target - g_status.pitch;
 
 	// the constant on the following line is arc-seconds per radian.
 	if (g_status.st_status == StState::ST_SLEW_CLOSE) is_tracking = 1.0;
@@ -399,8 +354,8 @@ void track() {
 	
 	// Create velocities for pitch and roll, based on a proportional server and our
 	// errors. Convert to radians/s.
-	angle_target.x = ARCSEC_TO_RAD*saturation(g_vel.roll + g_roll_gain*roll_error);
-	angle_target.y = ARCSEC_TO_RAD*saturation(g_vel.pitch + g_pitch_gain*pitch_error);
+	angle_target.x = ARCSEC_TO_RAD*saturation(g_vel.roll + g_config.roll_gain*roll_error);
+	angle_target.y = ARCSEC_TO_RAD*saturation(g_vel.pitch + g_config.pitch_gain*pitch_error);
 	
 	// Create a yaw velocity based on the target yaw velocity "yaw" and a PI servo loop
 	// based on the g_az. 
@@ -483,7 +438,7 @@ milli-second, which is forked as a thread from the RobotControlServer's start_ro
 */
 int robot_loop() {
     // Initialise the communication port to the Teensy
-    teensy_port = new Comms::SerialPort(128);
+    teensy_port = new Comms::TeensyLink(128);
 
 	// Reset the loop counter
 	loop_counter = 0;

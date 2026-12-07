@@ -287,8 +287,8 @@ struct RobotControlServer {
 	void offset_targets(double azimuth, double altitude, double rollval, double pitchval) {
 		g_az_off += azimuth;
 		g_alt_off += altitude;
-		g_roll_target += rollval;
-		g_pitch_target += pitchval;
+		g_config.roll_target += rollval;
+		g_config.pitch_target += pitchval;
 		return;
 	}
 

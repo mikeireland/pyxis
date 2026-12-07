@@ -140,3 +140,4 @@ dmypy.json
 
 # Claude plans (shared with Cowork), not tracked yet
 claude/
+servers/robot_controller/src/*.d

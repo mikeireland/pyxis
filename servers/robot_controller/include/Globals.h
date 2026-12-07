@@ -1,5 +1,6 @@
 #include <mutex>
 #include "RobotStates.h"
+#include "RobotConfig.h"
 
 constexpr double PI = 3.14159265358979323846;
 constexpr double DEG_TO_RAD = PI / 180.0;
@@ -10,21 +11,8 @@ constexpr double SIN30 = 0.5; // sin(30 degrees)
 constexpr double COS30 = 0.8660254037844386; // cos(30 degrees) = sqrt(3)/2
 
 
-// These are parameters read in from the toml file in main.cpp, and used in robotControllerServerFuncs.cpp
-// TODO: These should be in a struct, and passed to the robot loop, rather than being global variables. Could be a global struct too.
-extern double g_roll_gain;
-extern double g_pitch_gain;
-extern double g_roll_target;
-extern double g_pitch_target;
-extern double g_x_acc_offset0;
-extern double g_x_acc_offset1;
-extern double g_x_acc_offset2;
-extern double g_y_acc_offset0;
-extern double g_y_acc_offset1;
-extern double g_y_acc_offset2;
-extern double g_z_acc_offset0;
-extern double g_z_acc_offset1;
-extern double g_z_acc_offset2;
+// Settings from the TOML config file (levelling gains/targets, accelerometer offsets)
+// are in g_config: see RobotConfig.h.
 
 // For the watchdog thread
 extern int alive_counter;
