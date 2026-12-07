@@ -44,7 +44,7 @@ config = collections.OrderedDict({k: {key: value for key, value in sorted(config
 #Edited by Qianhui: define systemctl command dictionary, e.g., NavisRobotControl: pyxis-robot.
 systemctl_commands = {
     "NavisRobotControl": "pyxis-robot",
-    "NavisDeputyAux": "pyxis-auxillary",
+    "NavisChiefAux": "pyxis-auxillary",
     "DextraCoarseMet": "pyxis-dextra-met",
     "SinistraCoarseMet": "pyxis-sinistra-met",
     "NavisFiberInjection": "pyxis-fiber-injection",
