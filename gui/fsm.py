@@ -160,6 +160,9 @@ class FSM:
             "Sinistra": "",
         }
         self.event_logs = {}
+        # Local fix 2026-12-07 (night): what has already been sent to the servers since this
+        # robot last entered READY_TO_SLEW (None = not in READY_TO_SLEW). See _run.
+        self.st_ready_sent = {"Navis": None, "Dextra": None, "Sinistra": None}
 
     def _add_client(self, name, IP, port, prefix="", n_state_machines = 0):
         """Add a new client to the FSM"""
@@ -728,20 +731,57 @@ class FSM:
                         self.star_tracker_states[robot] = StarTrackerState.SOFT_RESET
                         self._log_fsm_status(logfile_path, robot,"ST", self.star_tracker_states[robot], "FSM-Server Disconnection")
                     
-                    if ST_state == StarTrackerState.READY_TO_SLEW: # TODO: Should this only happen once? What if overrides RC ST transition to ST_SLEW_BLIND?
-                        # Set FST state if dealing with Navis
+                    # Local fix 2026-12-07 (night): forget what was sent once we leave READY_TO_SLEW.
+                    if ST_state != StarTrackerState.READY_TO_SLEW:
+                        self.st_ready_sent[robot] = None
+
+                    if ST_state == StarTrackerState.READY_TO_SLEW:
+                        # Local fix 2026-12-07 (night). These commands used to be sent on EVERY
+                        # pass of this loop (about 5 times a second) while the robot controller's
+                        # status is only read every check_interval (0.5 s). "RC.track 0..." zeroes
+                        # the velocities and "RC.set_st 1" puts the robot controller back in
+                        # ST_READY_TO_SLEW, so a blind slew the plate solver had just started was
+                        # cancelled again and again until a status read happened to catch it, and
+                        # the star tracker camera was stopped and restarted 5 times a second.
+                        # Now each command is sent once per entry into READY_TO_SLEW, and repeated
+                        # only when the server's own status shows it did not take (or, for the
+                        # plate solver, that it went back to IDLE, e.g. after an image it could
+                        # not solve).
+                        st_camera_timeout_ms = 8000 # switchPlateSolve stops, reconfigures and restarts the camera
+                        retry_interval = 2.0        # seconds before a command that did not take is repeated
+                        sent = self.st_ready_sent[robot]
+                        if sent is None:
+                            sent = self.st_ready_sent[robot] = {"camera_ok": robot != "Navis", "t_camera": 0.0, "t_ps": 0.0, "t_rc": 0.0}
                         description = "RUNNING Plate Solver due to FSM READY_TO_SLEW"
-                        if robot == "Navis":
-                            response = self.clients[ST_camera].socket.send_command("FST.switchPlateSolve")
+                        t_now = time.time()
+                        # Set FST state if dealing with Navis
+                        if not sent["camera_ok"] and t_now - sent["t_camera"] > retry_interval:
+                            response = self.clients[ST_camera].socket.send_command("FST.switchPlateSolve", rcvtimeo=st_camera_timeout_ms)
+                            sent["t_camera"] = time.time()
                             print(response)
                             if response == '"Switched to Plate Solving Mode"': #!!!! OMG strings
-                                response = self.clients[PS_name].socket.send_command(f"PS.set_ps_st 1, {json.dumps(description)}") # Sets PS to RUNNING
-                                response = self.clients[RC_name].socket.send_command("RC.track 0, 0, 0, 0, 0, 0, 0, 0")       # Sets RC GSS to ROBOT_TRACK
-                                response = self.clients[RC_name].socket.send_command("RC.set_st 1")    # Sets RC ST to READY_TO_SLEW
-                        else:
-                            response = self.clients[PS_name].socket.send_command(f"PS.set_ps_st 1, {json.dumps(description)}") # Sets PS to RUNNING
-                            response = self.clients[RC_name].socket.send_command("RC.track 0, 0, 0, 0, 0, 0, 0, 0")       # Sets RC GSS to ROBOT_TRACK
-                            response = self.clients[RC_name].socket.send_command("RC.set_st 1")    # Sets RC ST to READY_TO_SLEW
+                                sent["camera_ok"] = True
+                            else:
+                                self._log_event(self.status_logs["Event"], "error", "ST-Cmd", f"{robot}: FST.switchPlateSolve answered {response!r}; trying again in {retry_interval} s.")
+                        if sent["camera_ok"]:
+                            # Plate solver: start it; start it again if its status says it is IDLE.
+                            ps_client = self.clients[PS_name]
+                            ps_idle_again = ps_client.last_check_time > sent["t_ps"] and ps_client.status.get("state", 0) == 0
+                            if sent["t_ps"] == 0.0 or (ps_idle_again and time.time() - sent["t_ps"] > retry_interval):
+                                response = ps_client.socket.send_command(f"PS.set_ps_st 1, {json.dumps(description)}") # Sets PS to RUNNING
+                                sent["t_ps"] = time.time()
+                            # Robot controller: put it in ROBOT_TRACK / ST_READY_TO_SLEW; repeat only if a
+                            # status read AFTER the command still shows ST_IDLE or not ROBOT_TRACK.
+                            # (st_status >= 2 is handled in _process_status and takes us out of READY_TO_SLEW.)
+                            rc_client = self.clients[RC_name]
+                            rc_not_ready = rc_client.last_check_time > sent["t_rc"] and (
+                                rc_client.status.get("st_status", 0) == 0 or rc_client.status.get("loop_status", 4) != 4)
+                            if sent["t_rc"] == 0.0 or (rc_not_ready and time.time() - sent["t_rc"] > retry_interval):
+                                if sent["t_rc"] != 0.0:
+                                    self._log_event(self.status_logs["Event"], "error", "ST-Cmd", f"{robot}: robot controller not in ROBOT_TRACK / ST_READY_TO_SLEW after RC.track and RC.set_st 1; sending them again.")
+                                response = rc_client.socket.send_command("RC.track 0, 0, 0, 0, 0, 0, 0, 0")       # Sets RC GSS to ROBOT_TRACK
+                                response = rc_client.socket.send_command("RC.set_st 1")    # Sets RC ST to READY_TO_SLEW
+                                sent["t_rc"] = time.time()
                     elif ST_state == StarTrackerState.CENTROIDING:
                         description = "IDLE Plate Solver due to FSM CENTROIDING"
                         response = self.clients[PS_name].socket.send_command(f"PS.set_ps_st 0, {json.dumps(description)}")  # Sets PS to IDLE
