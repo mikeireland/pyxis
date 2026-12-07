@@ -244,23 +244,81 @@ simulation_start_time = None
 def commander_status():
     return {name: client.status() for name, client in socket_clients.items()}
 
+# Local fix 2026-12-07 (night): counters so that the state machine / an operator can see from
+# PS.status whether offsets are actually being produced.
+ps_info = {
+    "failed_in_a_row": 0,   # images in a row that could not be solved
+    "solved": 0,            # images solved since the plate solver was last set RUNNING
+    "last_solved": "",      # time of the last solved image
+}
+
 def ps_status():
     global ps_state
     return {
         "state": ps_state["state"].value,
         "description": ps_state["description"],
         "timestamp": ps_state["timestamp"],
+        "failed_in_a_row": ps_info["failed_in_a_row"],
+        "solved": ps_info["solved"],
+        "last_solved": ps_info["last_solved"],
     }
 
 def set_ps_state(state, description=""):
     global ps_state
+    # Local fix 2026-12-07 (night): accept a PlateSolverState as well as a number.
+    # int(PlateSolverState.ERROR) raises TypeError, so every state this program set itself
+    # (DISCONNECTED, ERROR) silently became IDLE and the state machine never saw it.
     try:
-        ps_state["state"] = PlateSolverState(int(state))
+        if isinstance(state, PlateSolverState):
+            ps_state["state"] = state
+        else:
+            ps_state["state"] = PlateSolverState(int(state))
     except (TypeError, ValueError):
         ps_state["state"] = PlateSolverState.IDLE
-    
+
     ps_state["timestamp"] = time.strftime('%Y-%m-%dT%H:%M:%S')
     ps_state["description"] = description
+    ps_info["failed_in_a_row"] = 0
+    if ps_state["state"] == PlateSolverState.RUNNING:
+        ps_info["solved"] = 0
+
+def note_running(description):
+    """
+    Local fix 2026-12-07 (night): stay RUNNING but say what we are waiting for (no valid target,
+    no image yet, image cannot be solved). These are not errors of the plate solver itself, and
+    reporting ERROR makes the state machine reset everything (stop the robot, restart the camera),
+    so we keep trying and only change the description. The timestamp changes with the text only.
+    Does nothing if the plate solver has been stopped in the meantime.
+    """
+    if ps_state["state"] != PlateSolverState.RUNNING:
+        return
+    if ps_state["description"] != description:
+        ps_state["description"] = description
+        ps_state["timestamp"] = time.strftime('%Y-%m-%dT%H:%M:%S')
+
+def loop_set_state(state, description):
+    """
+    Local fix 2026-12-07 (night): state change made by the main loop itself (DISCONNECTED, ERROR).
+    One pass of the loop can take seconds (time-outs, solving). If the state machine has stopped
+    the plate solver in the meantime, leave the state it set alone.
+    """
+    if ps_state["state"] == PlateSolverState.RUNNING:
+        set_ps_state(state, description)
+
+def check_target(target, config):
+    """
+    Local fix 2026-12-07 (night): return "" if the target can be used, otherwise the reason.
+    The target server starts with RA = 0, Dec = 0, and the plate solver used to send the robot
+    the offset to that point (tens of degrees), which starts a blind slew.
+    """
+    ra, dec = target
+    if ra == 0 and dec == 0:
+        return "No target: the target server has RA = 0, Dec = 0. Set a target; not sending offsets to the robot."
+    min_alt = float(config.get("min_target_altitude_deg", 0.0)) # optional key in the config file
+    alt = np.degrees(conversion.toAltAz_rad(ra, dec)[0])
+    if alt < min_alt:
+        return "Target RA %.4f, Dec %.4f is at altitude %.0f deg, below the limit of %.0f deg. Not sending offsets to the robot." % (ra, dec, alt, min_alt)
+    return ""
 
 def simulate():
     global simulation_start_time
@@ -399,18 +457,26 @@ if __name__ == "__main__":
             #Get target coordinates
             message = socket_clients["target"].request("TS.getCoordinates")
             if message is None:
-                set_ps_state(PlateSolverState.DISCONNECTED, "Could not communicate with target server")
+                loop_set_state(PlateSolverState.DISCONNECTED, "Could not communicate with target server")
                 continue
             log_info(log_file, "TS", message)
             #print("Received target server message: %s" % message )
     
             try:
                 result = json.loads(message)
-                target = (result["RA"],result["DEC"])
+                target = (float(result["RA"]),float(result["DEC"]))
             except:
-                set_ps_state(PlateSolverState.ERROR, "Bad target format")
+                loop_set_state(PlateSolverState.ERROR, "Bad target format")
+                continue # Local fix 2026-12-07 (night): there is no target to work with
 
-            #print(target) #TODO: Invalid target check (elevation < 45 degrees)
+            # Local fix 2026-12-07 (night): no offsets for a target that is not set or below the
+            # altitude limit. (Original TODO: "Invalid target check (elevation < 45 degrees)";
+            # the limit is min_target_altitude_deg in the config file, 0 = horizon if not given.)
+            reason = check_target(target, config)
+            if reason:
+                note_running(reason)
+                time.sleep(0.5)
+                continue
     
             # Retrieve tip/tilt offset adjustments if desired
             if config["platesolver_index"] > 0:
@@ -420,7 +486,7 @@ if __name__ == "__main__":
                     tiptilt_command = "FI.getDiffPosition [2]"
                 message = socket_clients["fibre_injection"].request(tiptilt_command)
                 if message is None:
-                    set_ps_state(PlateSolverState.DISCONNECTED, "Could not communicate with fibre injection server")
+                    loop_set_state(PlateSolverState.DISCONNECTED, "Could not communicate with fibre injection server")
                     continue
                 log_info(log_file, "FI", message)
                 #print("Received fibre injection server message: %s" % message )
@@ -435,7 +501,7 @@ if __name__ == "__main__":
                                          raw_offset)
                     
                 except:
-                    set_ps_state(PlateSolverState.ERROR, "Bad target format")
+                    loop_set_state(PlateSolverState.ERROR, "Bad target format")
                     offset = (0,0)
             else:
                 offset = (0,0)
@@ -443,7 +509,7 @@ if __name__ == "__main__":
             message = socket_clients["camera"].request(config["camera_port_name"]+".getlatestfilename")
             if message is None:
                 camera = config["camera_port_name"]
-                set_ps_state(PlateSolverState.DISCONNECTED, f"Could not communicate with {camera} camera server")
+                loop_set_state(PlateSolverState.DISCONNECTED, f"Could not communicate with {camera} camera server")
                 continue
             log_info(log_file, config["camera_port_name"], message.strip('\"'))
             #print("Received camera message: %s" % message.strip('\"') )
@@ -452,30 +518,55 @@ if __name__ == "__main__":
             filename = message.strip('\"') 
             
             if os.path.exists(str(config["path_to_data"]+"/"+filename)):
-                ps_state["description"] = "Filename Exists. Running solver"
-    
+                # Local fix 2026-12-07 (night): keep the "cannot solve" text while images keep failing
+                if ps_info["failed_in_a_row"] == 0:
+                    note_running("Filename Exists. Running solver")
+
                 #run image
-                flag,angles = run_image(filename,config,target,offset)
-    
+                # Local fix 2026-12-07 (night): an image that cannot be read (e.g. still being
+                # written) counts as not solved instead of ending the plate solver.
+                try:
+                    flag,angles = run_image(filename,config,target,offset)
+                except Exception as error:
+                    print("run_image failed on %s: %r" % (filename, error))
+                    flag,angles = 0,np.array([0,0,0])
+
                 if flag>0:
-                
+                    ps_info["failed_in_a_row"] = 0
+                    ps_info["solved"] += 1
+                    ps_info["last_solved"] = time.strftime('%Y-%m-%dT%H:%M:%S')
+                    note_running("Filename Exists. Running solver")
+
                     # WORK ON ANGLES -> return_message
                     return_message = "RC.receive_ST_angles %s,%s,%s"%(angles[0],angles[1],angles[2]) #angles
     
+                    # Local fix 2026-12-07 (night): no offsets to the robot if the plate solver
+                    # was stopped while this image was being solved.
+                    if ps_state["state"] != PlateSolverState.RUNNING:
+                        continue
                     #Send reply to robot
                     print(return_message)
                     print("Delta Azimuth: {:.2f}, Delta Altitude: {:.2f}, Position Angle: {:.2f} in radians".format(angles[0], angles[1], angles[2]))
                     message = socket_clients["robot"].request(return_message)
                     if message is None:
-                        set_ps_state(PlateSolverState.DISCONNECTED, "Could not communicate with robot")
+                        loop_set_state(PlateSolverState.DISCONNECTED, "Could not communicate with robot")
                     else:
                         log_data(log_file, angles)
                         log_info(log_file, "RC", message)
                 else:
-                    set_ps_state(PlateSolverState.ERROR, "ERROR in run_image, could not solve")
+                    # Local fix 2026-12-07 (night): this used to ask for ERROR (and got IDLE, see
+                    # set_ps_state), which stopped the plate solver until the state machine
+                    # started it again - and it only does that in READY_TO_SLEW. An image that
+                    # cannot be solved (no stars, clouds, smeared during a slew) is normal:
+                    # keep going with the next image and say so in the status.
+                    ps_info["failed_in_a_row"] += 1
+                    note_running("Cannot solve the camera images (no stars found, or no match in the index files). Still trying.")
             else:
-                set_ps_state(PlateSolverState.ERROR, f"File {filename} received in message not a real file")
-                time.sleep(1)
+                # Local fix 2026-12-07 (night): after FST.switchPlateSolve the camera answers
+                # CAMERA_NOT_SAVING until its first image is on disk (1.6 s or more, measured on
+                # Navis), so this is normal at the start. Wait for the image instead of ERROR.
+                note_running(f"Waiting for an image: the camera's latest file is '{filename}', which does not exist.")
+                time.sleep(0.5)
         
 #-------------
 """
