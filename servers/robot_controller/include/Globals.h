@@ -59,8 +59,6 @@ struct Status {
     int st_status = ST_IDLE; 
 };
 
-// A structure to hold the LEDs positions
-
 // The header for robotThread.cpp, which contains the main robot loop
 #define ROBOT_IDLE 1
 #define ROBOT_TRANSLATE 2
@@ -77,17 +75,15 @@ extern std::mutex GLOB_STATUS_LOCK;
 void MoveSingleActuator(int actuator_index, double velocity);
 void MoveSingleMotor(int motor_index, double velocity);
 
-// Heading gain, plus gians and integral terms for yaw ane elevation control
+// Gains and integral terms for yaw and elevation control
 // TODO: These should be in a struct, and passed to the robot loop, 
 // rather than being global variables. Could be a global struct too.
-extern double h_gain;
 extern double g_ygain;
 extern double g_egain;
 extern double g_yint;
 extern double g_eint;
 extern double g_esum;
 extern double g_ysum;
-extern double g_heading;
 extern double g_az;
 extern double g_alt;
 extern double g_az_off;

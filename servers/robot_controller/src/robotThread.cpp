@@ -31,13 +31,6 @@ auto last_stabiliser_timepoint = duration_cast<microseconds>(time_point_current-
 auto global_timepoint = duration_cast<microseconds>(time_point_current-time_point_start).count();
 auto last_resonance_timepoint = duration_cast<microseconds>(time_point_current-time_point_start).count();
 
-/*
-driver->leveller.UpdateTarget(); 	
-driver->SetNewStabiliserTarget(velocity_target,angle_target);
-driver->leveller.enable_flag_ = true;
-BFFblah
-*/
-
 struct Leveller {
 	Doubles acc0_latest_measurements_;
 	Doubles acc1_latest_measurements_;
@@ -85,46 +78,28 @@ void UpdateStepCounts(){
 							  teensy_port->step_count6_in_[2], teensy_port->step_count6_in_[3]);
 }
 
-//saving readings to a file for measuring offsets
-// void save_abc_to_file(double a, double b, double c, const std::string& filename) {
-//     std::ofstream outfile;
-//     outfile.open(filename, std::ios::app); // append mode
-//     if (outfile.is_open()) {
-//         outfile << a << ", " << b << ", " << c << std::endl;
-//         outfile.close();
-//     } else {
-//         std::cerr << "Unable to open file: " << filename << std::endl;
-//     }
-// }
-
 // Check the three accelerometer readings and drop out anyone that is too different from the others
 // Return the mean value of the remaining accelerometers
 double robust_mean(double a, double b, double c, double acc_offset0, double acc_offset1, double acc_offset2) {
-	// save_abc_to_file(a, b, c, "/tmp/testAcc_values.txt");
 	a -= acc_offset0;
 	b -= acc_offset1;
 	c -= acc_offset2;
 	double vals_[3] = {a, b, c};
 	// sort a, b, c from smallest to largest
 	std::sort(vals_, vals_ + 3);
-	// std::cout << " All accelerometer values: " << vals_[0] << ',' << vals_[1] << ',' << vals_[2] << std::endl;
-	// std::cout << " All accelerometer values after offset correction: " << vals_[0] << ',' << vals_[1] << ',' << vals_[2] << std::endl;
 	
 	double threshold = 0.10; //0.1 rad/s in x & y axis, 0.1g in z axis
 	// Check if there is any outlier
     if ((vals_[1] - vals_[0]) > std::max(threshold, (vals_[2] - vals_[1]) * 3)) {
         // vals_[0] is an outlier
-		// std::cout << "The smallest is an outlier" << std::endl;
         return (vals_[1] + vals_[2]) / 2.0;
     }
     else if ((vals_[2] - vals_[1]) > std::max(threshold, (vals_[1] - vals_[0]) * 3)) {
         // vals_[2] is an outlier
-		// std::cout << "The biggest is an outlier" << std::endl;
         return (vals_[0] + vals_[1]) / 2.0;
     }
     // No outliers or all three are very different
     else {
-		// std::cout << "No outlier" << std::endl;
         return (vals_[0] + vals_[1] + vals_[2]) / 3.0;
     }
 }
@@ -148,19 +123,7 @@ void UpdateTarget() {
 								  leveller.acc1_latest_measurements_.z,
 								  leveller.acc2_latest_measurements_.z, g_z_acc_offset0, g_z_acc_offset1, g_z_acc_offset2);
 
-
-	// acc_estimate_.x = (-1*leveller.acc0_latest_measurements_.x+1*leveller.acc1_latest_measurements_.y
-    //                        +leveller.acc2_latest_measurements_.x)/3.0;
-
-    // acc_estimate_.y = (-1*leveller.acc0_latest_measurements_.y-1*leveller.acc1_latest_measurements_.x
-    //                                                          +leveller.acc2_latest_measurements_.y)/3.0;
-
-    //We flip the sign on the z component so that gravity is measured downwards
-    // acc_estimate_.z = (leveller.acc0_latest_measurements_.z
-    //                    +leveller.acc1_latest_measurements_.z
-    //                    +leveller.acc2_latest_measurements_.z)/3.0;
-	
-					   // Here we average the last 10 measurements.
+	// Here we average the last 10 measurements.
 	for(int i = 1; i <= 9; i++) {
         pitch_estimate_arr_[i-1] = pitch_estimate_arr_[i];
         roll_estimate_arr_[i-1] = roll_estimate_arr_[i];
@@ -177,19 +140,14 @@ void UpdateTarget() {
         pitch_estimate_filtered_ += pitch_estimate_arr_[i]/10.0;
         roll_estimate_filtered_ += roll_estimate_arr_[i]/10.0;
     }
-    //last_actuator_velocity_target_ = actuator_velocity_target_;
-	//pitch_estimate_filtered_ = pitch_estimate_filtered_ - pitch_target_;
-    //roll_estimate_filtered_ = roll_estimate_filtered_ - roll_target_;
 }
 
-//Pull all of the accelerations from the device (42 Bytes of return data)
+//Pull the three levelling accelerations from the device (21 Bytes of return data).
+//Accelerometers 3-5 exist in the protocol but are not read.
 void RequestAccelerations() {
     teensy_port->Request(Acc0Wr);
     teensy_port->Request(Acc1Wr);
     teensy_port->Request(Acc2Wr);
-    //teensy_port.Request(Acc3Wr);
-    //teensy_port.Request(Acc4Wr);
-    //teensy_port.Request(Acc5Wr);
 }
 
 //Pull all of the step counts from the device (35 Bytes of return data)
@@ -447,7 +405,7 @@ void track() {
 	// Create a yaw velocity based on the target yaw velocity "yaw" and a PI servo loop
 	// based on the g_az. 
 	angle_target.z = ARCSEC_TO_RAD*saturation(g_vel.yaw + 
-		is_tracking*(g_ygain*(g_az + g_az_off) + g_yint*g_ysum) + h_gain*g_heading);
+		is_tracking*(g_ygain*(g_az + g_az_off) + g_yint*g_ysum));
 	
 	// This is an integral term, i.e. a sum.
 	g_esum += 0.001*(g_alt + g_alt_off);

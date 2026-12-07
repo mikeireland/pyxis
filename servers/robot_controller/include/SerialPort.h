@@ -42,7 +42,6 @@ namespace Comms
             int packet_size_;
             void OpenPort();
             void ClosePort();
-            void ReadMessageAsync();
             int ReadMessage();
             void WriteMessage();
             void SendAllRequests();
@@ -50,8 +49,6 @@ namespace Comms
             int Request(unsigned char command);
 
             int teensy_ = -1;
-            void PacketManager();
-            
 
             VelBytes motor_velocities_out_;//Byte arrays to store the outgoing velocities
             VelBytes actuator_velocities_out_; //For these take x,y,z == 0,1,2
@@ -88,10 +85,6 @@ namespace Comms
             unsigned char last_pack_ [128];
             unsigned char request_buffer_ [1024];
             int request_buffer_first_empty_ = 0;
-            int max_req_buf = 0;
-            bool init = false;
-            sched_param sch_params;
-            std::thread serial_read_thread;
 
             void ClearReadBuff();
             void ClearWriteBuff();

@@ -1,30 +1,14 @@
 /*
-These functions below have the following roles, described here as there is no header
-file
+The commander-facing part of the robot controller (there is no header file):
 
-1) Utility functions:
+1) The watchdog thread, which starts the robot loop (robot_loop in robotThread.cpp),
+   checks it is alive and restarts it if not.
 
-void resonance(RobotDriver *driver) : Drive the robot in sinusoidal resonances (not used)
-void ramp(RobotDriver *driver) : Engineering function (not used)
+2) struct RobotControlServer, whose methods are the commands.
 
-void unambig(RobotDriver *driver) : An update of the "resonance" function.
-void translate(RobotDriver *driver) : Core moving of robot
-double saturation(double val) : filter
-void track(RobotDriver *driver) :
+3) JSON serialisers for the structs that commands return.
 
-2) The main robot loop, which is a std::thread
-
-robot_loop
-
-Includes the main state machine based on GLOBAL_SERVER_STATUS
-
-3) The watchdog thread, which checks the robot loop is alive and restarts it if not
-
-4) The class definition of struct RobotControlServer (why a struct and not a class?)
-
-5) The COMMANDER_REGISTER(m) defines the commands that can be sent to the robot controller
-
-
+4) COMMANDER_REGISTER(m), which defines the commands that can be sent to the robot controller.
 */
 #include <iostream>
 #include <thread>
@@ -68,8 +52,7 @@ Velocities g_zero_vel = {
 };
 Velocities g_vel = g_zero_vel;
 
-// Heading gain, plus gians and integral terms for yaw ane elevation control
-double h_gain = 0.0;
+// Gains and integral terms for yaw and elevation control
 double g_ygain = 0.0;
 double g_egain = 0.0;
 double g_yint = 0.0;
@@ -87,13 +70,6 @@ double g_alt_off = 0.0;
 double g_yaw_target = 0.0;
 double g_el_target = 0.0;
 
-struct LEDs {
-    double LED1_x; 
-    double LED1_y;
-    double LED2_x;
-    double LED2_y;
-};
-
 struct Movements {
     double x;
     double y;
@@ -101,9 +77,6 @@ struct Movements {
     double az;
     double el;
 };
-
-// A heading is a coarse angle in degrees, which is used to control the robot's direction
-double g_heading = 0.0;
 
 // This is the watchdog thread that checks if the robot loop is alive (i.e. hasn't hung) and
 // restarts it if it has. 
@@ -184,7 +157,6 @@ struct RobotControlServer {
         g_vel = g_zero_vel;
         g_ygain = 0;
         g_egain=0;
-        h_gain = 0;
         GLOBAL_SERVER_STATUS = ROBOT_TRANSLATE;
         GLOBAL_STATUS_CHANGED = true;
         return 0;
@@ -287,11 +259,6 @@ struct RobotControlServer {
         g_ysum = 0.0;
     }
     
-    void set_heading(double h, double gain) {
-        g_heading = 60*h; //!!! Why 60?
-        h_gain = gain;
-    }
-
     void track_robot(double vel, double x_val, double y_val, double z_val, double roll_val, double pitch_val, double yaw_val, double el_val) {
         g_vel.velocity = vel;
         g_vel.velocity = vel;
@@ -325,16 +292,6 @@ struct RobotControlServer {
 		g_pitch_target += pitchval;
 		return;
 	}
- 
-	// Receive the LED positions from the coarse metrology, which should be used to offset the 
-	// y and z postions of the robot (!!! Not implemented yet !!!)
-	void receive_LED(LEDs measured) {
-		cout << measured.LED1_x << '\n';
-		cout << measured.LED1_y << '\n';
-		cout << measured.LED2_x << '\n';
-		cout << measured.LED2_y << '\n';
-		return;
-	}
 
     //Added by Qianhui: receive the misalignment error from the coarse metrology and move correctly
     // z_offset is the offset in vertical direction, y_offset is the offset in horizontal direction
@@ -366,7 +323,6 @@ struct RobotControlServer {
         translate_robot(1, 0, y_vel, z_vel, 0.0, 0.0, 0.0, 0.0);
         std::cout << ", moving robot to reduce alignment error: "
                     << "vel(y): " << y_vel << ", vel(z): " << z_vel;
-        //translate_robot(1,0,0,0,0,0,0,0);
         return 0;
     }
 
@@ -432,9 +388,6 @@ struct RobotControlServer {
             g_status.delta_motors[4] +
             g_status.delta_motors[5]) * mm_per_step_z /3;
 
-        // std::cout << "get_movement (mm or deg): x = " << m.x << ", y = " << m.y
-        //         << ", z = " << m.z << ", az = " << m.az
-        //         << ", el = " << m.el << std::endl;
         return m;
 }
 
@@ -453,21 +406,6 @@ struct RobotControlServer {
 
 // TODO: As this is hard to read, we should move the following to a separate file, and include it here.
 namespace nlohmann {
-    template <>
-    struct adl_serializer<LEDs> {
-        static void to_json(json& j, const LEDs& L) {
-            j = json{{"LED1_x", L.LED1_x},{"LED1_y", L.LED1_y}, 
-            {"LED2_x", L.LED2_x},{"LED2_y", L.LED2_y}};
-        }
-
-        static void from_json(const json& j, LEDs& L) {
-            j.at("LED1_x").get_to(L.LED1_x);
-            j.at("LED1_y").get_to(L.LED1_y);
-            j.at("LED2_x").get_to(L.LED2_x);
-            j.at("LED2_y").get_to(L.LED2_y);
-        }
-    };
-
 	template <>
 	struct adl_serializer<Status> {
         static void to_json(json& j, const Status& L) {
@@ -522,8 +460,6 @@ COMMANDER_REGISTER(m)
         .def("receive_ST_angles", &RobotControlServer::receive_ST_angles, "Store the current angle offsets from the Star Tracker.")
         .def("track", &RobotControlServer::track_robot, "Level the robot, and track the star, depending on star tracker state.")
         .def("set_gains", &RobotControlServer::set_gains, "Set the gains for tracking alt/az, i.e. el/yaw")
-        .def("set_heading", &RobotControlServer::set_heading, "UNUSED - manual control only")
-		.def("receive_LED_positions", &RobotControlServer::receive_LED, "placeholder")
 		.def("receive_AlignmentError", &RobotControlServer::receive_AlignmentError, "Receive the Alignment offset [vertical, hortizontal].")
         .def("update_offsets", &RobotControlServer::offset_targets, "Offset the azimuth and altitude, roll, pitch.")
         .def("disconnect", &RobotControlServer::disconnect, "Disconnect from the robot controller and stop all threads.")

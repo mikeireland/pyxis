@@ -11,13 +11,9 @@ int SerialPort::max_packet_size_ = 128;
 //We also zero all of the input registers
 SerialPort::SerialPort(int device_id_target) {
     //Open comms with the first teensy we can find
-    //Open comms with the first teensy we can find
-    init = true;
-
     OpenPort();
 
     //ID the opened teensy
-    //ReadMessage();
     Request(ID);
     SendAllRequests();
 	usleep(2000);
@@ -38,7 +34,6 @@ SerialPort::SerialPort(int device_id_target) {
 		while (!ReadMessage()) {
 		    usleep(10);
 		}
-		//ReadMessage();
 		Request(ID);
 		SendAllRequests();
 	usleep(2000);
@@ -47,10 +42,6 @@ SerialPort::SerialPort(int device_id_target) {
 		printf("Device ID: %u\n",device_id_);
 		printf("Device Firmware Version: %u\n",device_firmware_v_);
 	}
-	init = false;
-	//serial_read_thread = std::thread(&SerialPort::ReadMessageAsync, this);
-    //sch_params.sched_priority = 97;
-    //pthread_setschedparam(serial_read_thread.native_handle(), SCHED_RR, &sch_params);
 }
 
 void SerialPort::OpenPort() {
@@ -59,10 +50,6 @@ void SerialPort::OpenPort() {
 
         sprintf(device_file_buffer,"/dev/ttyACM%d",device_file_index_);
         teensy_ = open(device_file_buffer,O_RDWR);
-        //Acquire non-blocking exclusive lock
-        /*if(flock(teensy_, LOCK_EX | LOCK_NB) == -1) {
-        printf("Serial port with file descriptor %d is already locked by another process.",teensy_);
-        }*/
 
         if(teensy_ < 0) {
             printf("Error %i from open: %s\n", errno, strerror(errno));
@@ -135,7 +122,6 @@ void SerialPort::OpenPort() {
 
 //Closes the communication with the teensy
 void SerialPort::ClosePort() {
-    init = true;
     sleep(1);
     close(teensy_);
     printf("Comms Closed\n");
@@ -147,13 +133,6 @@ void SerialPort::WriteMessage() {
     ClearWriteBuff();
 }
 
-void SerialPort::ReadMessageAsync() {
-    while (!init) {
-        ReadMessage();
-        usleep(40);
-    }
-}
-
 int SerialPort::ReadMessage() {
   
         ClearReadBuff();
@@ -161,15 +140,7 @@ int SerialPort::ReadMessage() {
         if (!read_buffer_[0]){
             return 1;
         }
-        
-        /*
-        if (read_buffer_[0]) {
-            std::cout << "receive:";
-            for(int i = 0; i < sizeof(read_buffer_); ++i) {
-                std::cout << std::hex << std::setfill('0') << std::setw(2) << (int)read_buffer_[i] << std::dec << ':';
-            }
-            std::cout << "\n";
-        }*/
+
         int i = 0;
         while(i < sizeof(read_buffer_)){
         switch(read_buffer_[i]){
@@ -346,10 +317,6 @@ int SerialPort::ReadMessage() {
                 i += 3;
                 break;
             case 0x00:
-                //if(read_buffer_[i+1]==0x00){if(read_buffer_[i+2]==0x00){
-                //    i = 64;//If we have reached three consecutive nulls, end the loop
-                //    break;
-                //    }}
                 i += 1;
                 break;
             case UnrecVal:
@@ -508,138 +475,3 @@ void SerialPort::SendAllRequests() {
     WriteMessage();
     ClearRequestBuff();
 }
-
-//FIXME: Remove this method
-void SerialPort::PacketManager() {
-    int requested_incoming_byte_count = 0;
-    int requested_outgoing_byte_count = 0;
-
-    for(int i = 0; i < request_buffer_first_empty_; ++i) {
-        switch(request_buffer_[i]) {
-          case RUNTIME:
-              requested_incoming_byte_count += 5;
-              requested_outgoing_byte_count += 3;
-              break;
-          case Step0Wr:
-              requested_incoming_byte_count += 5;
-              requested_outgoing_byte_count += 3;
-              break;
-          case Step1Wr:
-              requested_incoming_byte_count += 5;
-              requested_outgoing_byte_count += 3;
-              break;
-          case Step2Wr:
-              requested_incoming_byte_count += 5;
-              requested_outgoing_byte_count += 3;
-              break;
-          case Step3Wr:
-              requested_incoming_byte_count += 5;
-              requested_outgoing_byte_count += 3;
-              break;
-          case Step4Wr:
-              requested_incoming_byte_count += 5;
-              requested_outgoing_byte_count += 3;
-              break;
-          case Step5Wr:
-              requested_incoming_byte_count += 5;
-              requested_outgoing_byte_count += 3;
-              break;
-          case Acc0Wr:
-              requested_incoming_byte_count += 7;
-              requested_outgoing_byte_count += 3;
-              break;
-          case Acc1Wr:
-              requested_incoming_byte_count += 7;
-              requested_outgoing_byte_count += 3;
-              break;
-          case Acc2Wr:
-              requested_incoming_byte_count += 7;
-              requested_outgoing_byte_count += 3;
-              break;
-          case Acc3Wr:
-              requested_incoming_byte_count += 7;
-              requested_outgoing_byte_count += 3;
-              break;
-          case Acc4Wr:
-              requested_incoming_byte_count += 7;
-              requested_outgoing_byte_count += 3;
-              break;
-          case Acc5Wr:
-              requested_incoming_byte_count += 7;
-              requested_outgoing_byte_count += 3;
-              break;
-          case Raw0Wr:
-              requested_incoming_byte_count += 3;
-              requested_outgoing_byte_count += 3;
-              break;
-          case Raw1Wr:
-              requested_incoming_byte_count += 3;
-              requested_outgoing_byte_count += 3;
-              break;
-          case Raw2Wr:
-              requested_incoming_byte_count += 3;
-              requested_outgoing_byte_count += 3;
-              break;
-          case Raw3Wr:
-              requested_incoming_byte_count += 3;
-              requested_outgoing_byte_count += 3;
-              break;
-          case Raw4Wr:
-              requested_incoming_byte_count += 3;
-              requested_outgoing_byte_count += 3;
-              break;
-          case Raw5Wr:
-              requested_incoming_byte_count += 3;
-              requested_outgoing_byte_count += 3;
-              break;
-          case ID:
-               requested_incoming_byte_count += 3;
-               requested_outgoing_byte_count += 3;
-          default:
-              requested_outgoing_byte_count += 3;
-              break;
-        }
-        AddToPacket(request_buffer_[i]);
-
-        //If either the incoming or outgoing packets are full we send the messages
-        if(requested_outgoing_byte_count > 57 | requested_incoming_byte_count > 53) {
-            /*
-            std::cout << "request:";
-            for(int i = 0; i < request_buffer_first_empty_; ++i) {
-                std::cout << std::hex << std::setfill('0') << std::setw(2) << (int)request_buffer_[i] << std::dec << ':';
-            }*/
-            WriteMessage();
-            usleep(10);
-            if(requested_incoming_byte_count > 0 && init) {
-                usleep(300);
-                ReadMessage();
-            }
-            requested_outgoing_byte_count = 0;
-            requested_incoming_byte_count = 0;
-        }
-    } 
-
-    //If there is a message left to send we send it
-    if(requested_outgoing_byte_count > 0) {
-        /*
-        std::cout << "request:";
-        for(int i = 0; i < request_buffer_first_empty_; ++i) {
-            std::cout << std::hex << std::setfill('0') << std::setw(2) << (int)request_buffer_[i] << std::dec << ':';
-        }*/
-        WriteMessage();
-        usleep(10);
-        if(requested_incoming_byte_count > 0 && init) {
-            usleep(300);
-            ReadMessage();
-        }
-    }
-    //if (max_req_buf < request_buffer_first_empty_) {
-    //    max_req_buf = request_buffer_first_empty_;
-    //}
-    //std::cout << max_req_buf << ';';
-    //for(int i = 0; i < request_buffer_first_empty_; ++i) {
-    //    std::cout << std::hex << std::setfill('0') << std::setw(2) << (int)request_buffer_[i] << std::dec << ':';
-    //}
-    ClearRequestBuff();
-}
-
