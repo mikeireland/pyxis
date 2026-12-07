@@ -27,6 +27,7 @@ print("Running with Python:", sys.executable)
 sys.path.insert(0, './classes')
 from classes.client_socket import ClientSocket
 from classes.robot_states import RC_GSS_STATES, RC_ST_STATES, state_name
+from classes import battery as battery_mod # Local fix 2026-12-08: deputy battery monitoring
 
 #Load config file
 if len(sys.argv) > 1:
@@ -54,8 +55,9 @@ systemctl_commands = {
 
 #Define our client class
 class Client:
-    def __init__(self, name, IP, port, prefix, n_state_machines):
+    def __init__(self, name, IP, port, prefix, n_state_machines, settings=None):
         self.name = name
+        self.settings = settings or {} # Local fix 2026-12-08: this server's entry in port_setup.toml
         if self.name.startswith("Navis"):
             self.robot = "Navis"
         elif self.name.startswith("Dextra"):
@@ -166,10 +168,79 @@ class FSM:
         # Local fix 2026-12-08 (2nd review): whether the alignment process has given this deputy a
         # (possibly non-zero) translation that has not been stopped yet. _halt_deputy only acts then.
         self.cm_moving = {"DextraRobotControl": False, "SinistraRobotControl": False}
+        # Local fix 2026-12-08: deputy battery monitoring, one BatteryMonitor per robot with a
+        # DeputyAux server (created in _add_client). See _process_battery.
+        self.battery = {}
+        self.last_battery_update = 0.0
 
-    def _add_client(self, name, IP, port, prefix="", n_state_machines = 0):
+    def _add_client(self, name, IP, port, prefix="", n_state_machines = 0, settings=None):
         """Add a new client to the FSM"""
-        self.clients[name] = Client(name, IP, port, prefix, n_state_machines)
+        self.clients[name] = Client(name, IP, port, prefix, n_state_machines, settings)
+        if prefix == "DA":
+            # The status poll (DA.status, every check_interval = 0.5 s) returns the power readings,
+            # so 10 readings = the median of the last 5 s.
+            self.battery[self.clients[name].robot] = battery_mod.BatteryMonitor.from_config(
+                settings or {}, window=10, max_age=30.0)
+
+    def _process_battery(self, robot, reply):
+        """Local fix 2026-12-08. Feed a deputy aux status reply (or None) to that robot's battery
+        monitor and act when the level changes:
+          LOW      -> event log only (the GUI beeps);
+          CRITICAL -> stop that robot: its star tracker process, its alignment process, and its
+                      motors (RC.stop sets all velocities to zero). Sent once, when the level
+                      becomes CRITICAL; after that the user can still move the robot by hand
+                      (e.g. to park it), but start_STprocess / start_CMalign are refused until
+                      the battery is swapped.
+        Before this nothing outside the GUI looked at the battery voltage."""
+        monitor = self.battery.get(robot)
+        if monitor is None:
+            return
+        level = monitor.add(reply) if reply is not None else monitor.update()
+        if not monitor.changed:
+            return
+        label = "error" if level in (battery_mod.LOW, battery_mod.CRITICAL) else "info"
+        self._log_event(self.status_logs["Event"], label, "Battery",
+                        f"{robot}: {monitor.previous_level} -> {level}. {monitor.describe()}")
+        print(f"{robot} battery: {monitor.describe()}")
+        if level == battery_mod.CRITICAL:
+            self._battery_stop(robot)
+
+    def _battery_stop(self, robot):
+        """Stop everything that may move this robot (local fix 2026-12-08, see _process_battery)."""
+        done = []
+        if self.star_tracker_states.get(robot, StarTrackerState.STOP) != StarTrackerState.STOP:
+            self.stop_STprocess(robot) # sends RC.stop, RC.set_st 0, PS idle
+            done.append("star tracker process stopped")
+        cm_attr = robot.lower() + "_coarse_met_state"
+        if getattr(self, cm_attr, CoarseMetState.STOP) != CoarseMetState.STOP:
+            self.stop_CMalign(robot) # sends RC.stop
+            done.append("alignment process stopped")
+        rc = self.clients.get(robot + "RobotControl")
+        if rc is not None and rc.socket.connected:
+            response = rc.socket.send_command("RC.stop")
+            done.append(f"RC.stop sent ({response!r})")
+        else:
+            done.append("robot controller not connected, RC.stop NOT sent")
+        self._log_event(self.status_logs["Event"], "error", "Battery",
+                        f"{robot}: battery CRITICAL: " + "; ".join(done))
+
+    def _battery_blocks(self, robot):
+        """A message if this robot's battery is CRITICAL (then processes are not started), else None."""
+        monitor = self.battery.get(robot)
+        if monitor is not None and monitor.update() == battery_mod.CRITICAL:
+            return f"Not started: {robot} {monitor.describe()}"
+        return None
+
+    def power_status(self):
+        """Battery level of each deputy (local fix 2026-12-08): level OK / LOW / CRITICAL / UNKNOWN,
+        the aux-board reading, the estimated voltage at the battery terminals, the age of the last
+        reading, and the thresholds."""
+        now = time.time()
+        out = {}
+        for robot, monitor in self.battery.items():
+            monitor.update(now)
+            out[robot] = monitor.summary(now)
+        return json.dumps(out)
 
     def _remove_client(self, name):
         """Remove a client from the FSM"""
@@ -180,6 +251,9 @@ class FSM:
         """Process the status of a client and update the FSM state accordingly"""
         client = self.clients[client_name]
         robot  = client.robot
+        if client.prefix == "DA": # Local fix 2026-12-08: DA.status carries the power readings
+            self._process_battery(robot, status)
+            return
         logfile_path = self.status_logs[robot]
         # Update the StarTrackerState unless we are stopped.
         if self.star_tracker_states[robot] != StarTrackerState.STOP:
@@ -520,6 +594,10 @@ class FSM:
 
     def start_CMalign(self, deputy_name):
         """Start the pupil alignment process of the specified deputy"""
+        blocked = self._battery_blocks(deputy_name) # Local fix 2026-12-08
+        if blocked:
+            self._log_event(self.status_logs["Event"], "error", "Battery", blocked)
+            return blocked
         if deputy_name == "Dextra":
             self.dextra_coarse_met_state = CoarseMetState.RESET
         elif deputy_name == "Sinistra":
@@ -531,6 +609,10 @@ class FSM:
     def start_STprocess(self, robot):
         """Start the ST&PO process on the specified robot. Can be used to exit a STOP state."""
         print("Initiating start_STprocess for robot:", robot)
+        blocked = self._battery_blocks(robot) # Local fix 2026-12-08
+        if blocked:
+            self._log_event(self.status_logs["Event"], "error", "Battery", blocked)
+            return blocked
         if robot in ["Navis", "Dextra", "Sinistra"]:
             logfile_path = self.status_logs[robot]
             self.star_tracker_states[robot] = StarTrackerState.SOFT_RESET
@@ -685,6 +767,12 @@ class FSM:
                         """Jon has implemented this in the systemctl. !!!TODO """
                         # self.reboot(client)
                         pass
+            # Local fix 2026-12-08: let battery readings of a deputy that stopped answering expire
+            # (level UNKNOWN, logged once). New readings arrive through _process_status.
+            if now - self.last_battery_update > 5.0:
+                self.last_battery_update = now
+                for battery_robot in self.battery:
+                    self._process_battery(battery_robot, None)
             # # Wait until the next clock tick.
             time.sleep(0.01)  # Sleep for a short time to avoid busy waiting
             # time.sleep(max(0, 0.5 - (time.time() - loop_start)))  # Adjust sleep time to maintain a 10Hz loop
@@ -879,7 +967,7 @@ for robot in config:
     for item in config[robot]:
         sub_config = config[robot][item]
         IP = pyxis_config["IP"][robot]
-        fsm._add_client(sub_config["name"], IP, sub_config["port"], prefix = sub_config["prefix"], n_state_machines=sub_config["n_state_machines"])
+        fsm._add_client(sub_config["name"], IP, sub_config["port"], prefix = sub_config["prefix"], n_state_machines=sub_config["n_state_machines"], settings=sub_config)
 
 if __name__ == "__main__":
     # Print the FSM clients for debugging

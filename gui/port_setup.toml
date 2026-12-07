@@ -170,7 +170,11 @@
     port = "4201"
     description = "Dextra power system + LED controls"
     module_type = "DepAuxControlWidget" # What GUI class?
-    voltage_limit = 10 # What is the minimum voltage allowed?
+    # Battery thresholds (2026-12-08), in volts as the aux board reads them (PC_voltage), see gui/classes/battery.py.
+    # Was voltage_limit = 10, which is about empty for these 12.8 V LiFePO4 batteries.
+    voltage_warn = 12.5     # GUI beeps, state machine logs: swap the battery soon (battery about 12.9 V)
+    voltage_critical = 12.0 # GUI pops up a warning, state machine stops this robot (battery about 12.4 V)
+    battery_offset = 0.36   # battery terminals read this much higher than the aux board (multimeter, 2026-12-08)
     n_state_machines = 0
 
     [Dextra.StarTracker]
@@ -225,7 +229,10 @@
     port = "4301"
     description = "Sinistra power system + LED controls"
     module_type = "DepAuxControlWidget" # What GUI class?
-    voltage_limit = 10 # What is the minimum voltage allowed?
+    # Battery thresholds (2026-12-08), see the Dextra entry and gui/classes/battery.py.
+    voltage_warn = 12.5
+    voltage_critical = 12.0
+    battery_offset = 0.37   # multimeter 13.12 V vs aux board 12.75 V, 2026-12-08
     n_state_machines = 0
     
     [Sinistra.StarTracker]

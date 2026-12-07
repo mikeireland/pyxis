@@ -1,0 +1,20 @@
+# Deputy battery guard (2026-12-08): shuts the deputy computer down cleanly before the battery
+# runs out. See battery_guard.py. Runs as root because it calls shutdown.
+#
+# Install on a deputy (needs sudo; check the python path first: it must have pyzmq):
+#   sudo cp ~/pyxis/servers/deputy_aux/pyxis-battery-guard.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now pyxis-battery-guard
+# Check:   systemctl status pyxis-battery-guard ; journalctl -u pyxis-battery-guard
+# Remove:  sudo systemctl disable --now pyxis-battery-guard ; sudo rm /etc/systemd/system/pyxis-battery-guard.service
+[Unit]
+Description=Pyxis deputy battery guard (clean shutdown on low battery)
+After=network.target
+
+[Service]
+ExecStart=/home/pyxisuser/miniconda3/bin/python /home/pyxisuser/pyxis/servers/deputy_aux/battery_guard.py
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

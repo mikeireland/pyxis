@@ -156,6 +156,35 @@ servers without touching them. The scripts are on Navis in `~/pyxis_build_202612
 time, so in daytime the replayed star field is below the horizon and the new altitude check stops it,
 which is expected.
 
+## 7a. Deputy battery monitoring (8 December)
+
+The deputies run on 12.8 V, 12 Ah LiFePO4 batteries. Before this change, only the GUI's Deputy Auxilliary
+tab looked at the voltage: it beeped below `voltage_limit = 10` V, which for these batteries is about
+empty. It also stopped reading for good if the GUI was opened before the deputy was switched on.
+
+- **Measured offset.** A multimeter on the battery terminals read 0.36–0.37 V more than the aux board's
+  `PC_voltage` on both deputies (13.13 V against 12.77 V, and 13.12 V against 12.75 V, at about 0.6 A).
+  This is probably the drop across the switch-over diodes. The thresholds below are in aux-board volts;
+  `battery_offset` is only used to display an estimate of the battery voltage.
+- **Shared logic** in `gui/classes/battery.py`, used by both the GUI and the FSM. A level is set only
+  once there are at least 3 readings. It uses the median of recent readings, so a short sag while the
+  motors start does not trigger anything. Going back up a level needs 0.1 V of hysteresis. Implausible
+  readings (for example 0 V when the Teensy is not found) are ignored. The new keys in
+  `port_setup.toml` are `voltage_warn = 12.5`, `voltage_critical = 12.0` and `battery_offset`.
+- **GUI tab.** It now reconnects by itself when the deputy comes up later. The light is green, yellow
+  (LOW) or red (CRITICAL). LOW beeps once a minute. CRITICAL beeps on every check and opens one
+  non-blocking warning window.
+- **FSM.** It already polls `DA.status` every 0.5 s and now feeds those readings into the same logic.
+  At LOW it only logs. When a deputy becomes CRITICAL, it stops that deputy's star-tracker process and
+  alignment process and sends it `RC.stop`, once. While the level stays CRITICAL, `start_STprocess`
+  and `start_CMalign` are refused. The new command `power_status` returns the levels.
+- **On the deputy itself:** `servers/deputy_aux/battery_guard.py` with the systemd unit
+  `pyxis-battery-guard.service`. If the median reading stays below 11.7 V (battery about 12.05 V) for
+  2 minutes, it sends `RC.stop`, writes a `wall` message and runs `shutdown -h +1`. If the voltage
+  recovers first, it cancels the shutdown. If there is no reading, it does nothing.
+- *Offline tests* (fake servers): `local_changes/tests/test_battery.py` (38 checks) and
+  `test_battery_guard.py`. **Not yet installed** on Navis or on the deputies.
+
 ## 8. Still open / not verified
 
 - Nothing in the robot controller changes has been run with the robot actually moving: translation,
