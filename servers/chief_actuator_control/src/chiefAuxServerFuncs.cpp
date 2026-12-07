@@ -376,11 +376,18 @@ struct ChiefAuxServer {
         // Recall that negative values are towards the centre of the injection system from home
         SDC_step_count = -teensy_port.current_step;
 
-        cout << "PC Voltage (mV): " << PS.PC_V << endl;
-        cout << "PC Current (mA): " << PS.PC_A << endl;
-        cout << "Motor Voltage (mV): " << PS.motor_V << endl;
-        cout << "Motor Current (mA): " << PS.motor_A << endl;
-        cout << "SDC position (um): " << SDC_step_count << endl;
+        // Local fix 2026-12-08: these five lines were printed on every status request (~1.5 a second,
+        // no time stamp), which filled logs/n0_Auxillary.log. Now one time-stamped line a minute,
+        // which still gives a usable power history. The live values are in every status reply.
+        static auto last_print = steady_clock::now() - std::chrono::minutes(2);
+        if (steady_clock::now() - last_print >= std::chrono::minutes(1)) {
+            last_print = steady_clock::now();
+            time_t now = time(nullptr);
+            char stamp[32];
+            strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S", localtime(&now));
+            cout << stamp << " power: PC " << PS.PC_V << " mV " << PS.PC_A << " mA, motor "
+                 << PS.motor_V << " mV " << PS.motor_A << " mA, SDC position (um) " << SDC_step_count << endl;
+        }
     }
 
     /*

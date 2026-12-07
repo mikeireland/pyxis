@@ -127,12 +127,20 @@ void SerialPort::ClosePort() {
     printf("Comms Closed\n");
 }
 
+// Local fix 2026-12-08: the raw hex dump of every packet (~800 characters per status request,
+// ~1.5 requests a second) made logs/n0_Auxillary.log grow without limit (73.8 GB). Packets are now
+// dumped only while the Teensy is being identified at start-up (init) and after a packet that
+// the parser does not understand (see ReadMessage).
+static void dump_packet(const char *label, const unsigned char *buf, size_t n) {
+    std::cout << label;
+    for(size_t i = 0; i < n; ++i) {
+        std::cout << std::hex << std::setfill('0') << std::setw(2) << (int)buf[i] << std::dec << ':';
+    }
+    std::cout << "\n";
+}
+
 void SerialPort::WriteMessage() {
-    std::cout << "send:";
-            for(int i = 0; i < sizeof(write_buffer_); ++i) {
-                std::cout << std::hex << std::setfill('0') << std::setw(2) << (int)write_buffer_[i] << std::dec << ':';
-            }
-            std::cout << "\n";
+    if (init) dump_packet("send:", write_buffer_, sizeof(write_buffer_));
     memcpy(last_pack_, write_buffer_, sizeof(write_buffer_));
     write(teensy_,write_buffer_,sizeof(write_buffer_));
     ClearWriteBuff();
@@ -154,11 +162,8 @@ int SerialPort::ReadMessage() {
         if (!read_buffer_[0]){
             return 1;
         }
-        std::cout << "receive:";
-        for(int i = 0; i < sizeof(read_buffer_); ++i) {
-            std::cout << std::hex << std::setfill('0') << std::setw(2) << (int)read_buffer_[i] << std::dec << ':';
-        }
-        std::cout << "\n";
+        if (init) dump_packet("receive:", read_buffer_, sizeof(read_buffer_));
+        bool not_understood = false; // Local fix 2026-12-08: dump the packets only when this is set
         int i = 0;
         while(i < sizeof(read_buffer_)){
         switch(read_buffer_[i]){
@@ -188,10 +193,12 @@ int SerialPort::ReadMessage() {
                 break;
             case UnrecVal:
                 printf("Unrecognised Command\n");
+                not_understood = true;
                 i += 1;
                 break;
             case PackFail:
                 printf("Packet Start Not Present\n");
+                not_understood = true;
                 /*
                 std::cout << "sent:";
                 for(int i = 0; i < sizeof(last_pack_); ++i) {
@@ -209,9 +216,14 @@ int SerialPort::ReadMessage() {
             default:
                 printf("Unknown Code  ");
                 printf("%#X\n",read_buffer_[i]);
+                not_understood = true;
                 i += 1;
                 break;
-    }} 
+    }}
+    if (not_understood && !init) {
+        dump_packet("last sent:", last_pack_, sizeof(last_pack_));
+        dump_packet("received:", read_buffer_, sizeof(read_buffer_));
+    }
     return 0;
 }
 
