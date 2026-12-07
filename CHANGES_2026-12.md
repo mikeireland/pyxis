@@ -1,0 +1,177 @@
+# Pyxis software changes, 7–8 December 2026
+
+Shan Liu, working with Claude Code (an AI coding assistant). This note says what was changed, why, and
+how far each change has been tested, so that the rest of the team can follow and check it.
+
+In the code, every change is marked with a comment starting `Local fix 2026-12-07` or
+`Local fix 2026-12-08`. `git log` shows the commits (from `4093dd5` onwards on `master`).
+
+How far each item has been tested:
+
+- **Hardware**: run on Navis with the real cameras or the real Teensy.
+- **Shadow**: run on Navis in a separate test setup on other ports, with fake Teensys and a fake star
+  tracker camera that replays star images saved on 8 Oct 2026. No motor moved. See "Shadow test setup"
+  below.
+- **Offline**: unit tests or test scripts with fake servers, no Pyxis hardware.
+- **Not tested**: compiled or read through only.
+
+The deputies (Dextra, Sinistra) were switched off for all of this. **Nothing on the deputies has been
+changed or tested**: they still run the old programs until they get `git pull` and a rebuild.
+
+---
+
+## 1. Navis set-up (not in git)
+
+- **QHY science camera driver.** After Navis was reinstalled (Oct 2025) only the QHY library had been
+  copied over: the udev rule, `fxload` and the camera firmware were missing. Without them the camera
+  shows up as "Cypress WestBridge" (`1618:2020`, USB 2) and the server cannot open it. They were
+  installed from the SDK that is already in the repository
+  (`servers/libs/camera/qhy_sdk_linux64_22.03.11.zip`). The camera now appears as `1618:2021` on USB 3
+  and connects. If it ever shows up as WestBridge again, first check that
+  `/etc/udev/rules.d/85-qhyccd.rules` is still there. *Hardware.*
+- **Target server on Navis** (port 4130, screen window "Target"). The three plate-solver configs and the
+  science camera config now point to `192.168.1.3:4130`. The GUI's two Target tabs are now called
+  `NavisTargetControl` and `DextraTargetControl`; before, they had the same name, so the FSM mixed them
+  up and Navis's light stayed red. The target is kept only in memory, so **set the target again after a
+  restart** (the plate solver now refuses to work with the 0,0 a fresh server starts with).
+  *Hardware (the science camera reads it); the deputy configs are updated in git but not yet pulled on
+  the deputies.*
+- **`robot_driver` and `ChiefAuxServer` now run as `pyxisuser` without sudo.** `screen_config_navis` is
+  changed the same way. They used to run as `pyxisuser2` because of the old Teensy/Spinnaker conflict
+  (Spinnaker removing the Teensy's `/dev/ttyACM*`). The `00-teensy.rules` workaround is not installed
+  on this Navis, and no Teensy reset has been seen when the cameras connect. **If the Teensy drops out
+  whenever a FLIR camera connects, go back to the old way.** *Hardware.*
+- **YKUSH hub.** Navis has a single YKUSH, `YK26735`: port 1 = Sinistra coarse-metrology camera,
+  port 2 = Dextra coarse-metrology camera, port 3 = fine star tracker. The fibre-injection camera is
+  plugged straight into the PC, so its power cannot be switched in software. `port_setup.toml` and the
+  screen configs used to name hubs (`YK55735`, `Y3N11029`) that do not exist on Navis; they are
+  corrected.
+
+## 2. GUI (`gui/`)
+
+- Slow camera commands (connect, disconnect, stop, reconfigure) now wait up to 15 s. Before, the
+  client always gave up after 1 s, whatever timeout was asked for, and the tab then stayed
+  "disconnected".
+- A tab marked disconnected tries the server again by itself before the next command (at most once
+  every 3 s). There is no more need to type `FST.` and press Refresh.
+- Closing a camera feed window turns its Start Feed button off, so the window no longer pops back up.
+  Closing the main window closes all feed windows and exits. Cameras are left as they are.
+- Empty parameter boxes are filled from the camera. Reconfigure no longer fails silently when a box is
+  empty, holds something that is not a number, or the camera is running; it says why in the message
+  box.
+- Fixed with the newer numpy/PyQt: the science camera feed was black, and binned images (widths that
+  are not a multiple of 4) were sheared, with junk on the bottom rows.
+- An exception in a Qt callback is now logged instead of closing the whole GUI. Fixed: a crash every
+  5 s when a deputy battery was low, divide-by-zero and 16-bit wrap in the fine delay stage GO (it
+  could run the stage much faster than asked), and crashes on non-numeric input.
+- *Offline tests* (`local_changes/tests`, not in git). On the real GUI only the 15 s timeouts and the
+  science camera feed have been used so far; the other changes have not been tried there yet.
+
+## 3. Camera servers (`servers/libs/camera`, `commander`)
+
+- Connect, stop, reconfigure and disconnect no longer wait for ever. Reconfiguring a running camera is
+  refused at once ("Stop the camera before reconfiguring"); before, it waited for the whole run
+  (about 11 h for continuous mode). Disconnect while running stops the camera first.
+- QHY: a failed connect returns "Camera Failed to Connect" instead of hanging the server, and the
+  `getchar()` calls that waited for a key press inside screen are removed.
+- FLIR: when a camera stops delivering frames, the server recovers by itself in stages: restart
+  acquisition, then re-initialise, then (for cameras on the YKUSH) power-cycle its USB port and restore
+  the settings. A Spinnaker exception no longer kills the server process. *Hardware*, for the stages
+  that could be triggered.
+- `commander` client calls (e.g. a camera thread asking another server) time out after 5 s instead of
+  blocking the camera thread for ever.
+- Fixed a crash when an image is requested right after Start.
+- Science camera files: each run gets its own name (`<prefix>_<UTC start>_<nnnn>.fits`); before, every
+  run overwrote `test_0000.fits`, and every file had an old frame in its first slot. Nothing is saved
+  when the disk has less than `min_free_gb` free. *Hardware.*
+- Science camera: right after connecting, the server checks for "stuck" columns (a whole column at one
+  value; seen at columns 0, 512, 1025, 1537 after one connection on 7 Dec). The result goes in the log
+  and in the FITS header keyword `STUCKCOL`. *The check is hardware-tested; whether the automatic retry
+  clears real stuck columns is not tested.*
+- Centroid fixes: 16-bit overflow in the star tracker's centre of gravity, an x/y mix-up in the
+  fibre-injection target comparison, and a window check that was the wrong way round. *Offline.*
+
+## 4. Robot controller (`servers/robot_controller`)
+
+This is the code that drives the motors. Read this section before the next motion test.
+
+- **File descriptor leak.** Each time the watchdog restarted the robot loop, it leaked the Teensy
+  serial port. After about 1000 restarts (around 3 h after START) `robot_driver` stopped answering on
+  port 4100, and the motors could then not be stopped from software. The restarts were mostly caused
+  by `usleep()` getting a negative time, which it reads as about 71 minutes. Both are fixed.
+  *Hardware, idle loop: about 20 min with no watchdog restart (the old build, on fake Teensys,
+  restarted every few seconds).*
+- **Elevation blind slew.** Its velocity, 3600″/s, did not fit the 16-bit Teensy value and wrapped to
+  about −2600″/s; the end-of-slew test had been written for the wrapped sign. Velocities are now
+  clamped, the blind slew asks for 2600″/s in the direction the robot really moved before, and the
+  end-of-slew test matches. *Shadow.*
+- After a blind slew, the closed loop used to apply the whole pre-slew offset a second time, until a
+  new plate solve arrived. The offset is now cleared at the end of the slew. The integral terms only
+  build up while the closed loop is on. A blind slew that has not arrived after twice its expected time
+  plus 10 s is stopped. *Shadow.*
+- `RC.set_el_90` always uses a blind slew back to 0 steps and then goes idle. Before, with a non-zero
+  elevation gain, it could drive the goniometer to its end stop. *Shadow.*
+- **Azimuth blind slew direction (8 Dec).** The blind slew turned in azimuth the opposite way to the
+  closed loop with positive gains. The team's on-sky notes from August 2025 and October 2026 both
+  report the blind slew going the wrong way, and the code for these signs had not changed in between.
+  So the azimuth blind slew is reversed to agree with the closed loop. Elevation is unchanged. *Shadow
+  only.* In the shadow tests the blind slew and the closed loop now move the yaw step count the same
+  way; in the old build they were opposite. **Not yet tried on a real robot.** See the checklist at the
+  end.
+
+## 5. State machine (`gui/fsm.py`)
+
+- In READY_TO_SLEW the FSM used to resend `FST.switchPlateSolve`, `PS.set_ps_st 1`, `RC.track` and
+  `RC.set_st 1` on every loop pass (about 5 times a second). This kept restarting the star tracker
+  exposure: on the real camera the first image comes 1.6–2 s after the switch, so none ever got saved.
+  It also pulled a robot that had already started slewing back to READY_TO_SLEW. Each command is now
+  sent once, and repeated only if it did not take effect. *Shadow; the switch timing was measured on
+  the real camera.*
+- Servers marked dead are probed again every 15 s.
+- Coarse-metrology alignment could never leave RESET (it compared a dict with a string). Now that it
+  works, it really moves the deputies. The FSM only sends "stop" to a deputy that this alignment has
+  actually moved. **The signs and gains of this loop have never been run on hardware: the first time,
+  have someone watching and ready to press Stop Align.** *Offline.*
+
+## 6. Plate solver (`servers/plate_solver`)
+
+- Its own ERROR/DISCONNECTED states never reached the FSM (an enum was passed to `int()` and fell into
+  the `except`), so it always looked IDLE. Fixed.
+- It does not send offsets when the target is 0,0 or below `min_target_altitude_deg` (new optional
+  config key, default 0 = horizon).
+- An image that does not solve no longer stops the solver; it tries the next image, reports
+  "Cannot solve ...", and counts failures in `PS.status`. Each image is solved only once.
+- It used about 100% of one CPU core while idle; now it is about 0%.
+- The deputy tip/tilt correction path never worked (wrong command name and wrong dictionary keys). It is
+  fixed, but stays off unless `use_fi_tiptilt_offset = true`, because `tt_to_plate()` is still a
+  placeholder.
+- *Shadow* (8 scenarios), apart from the deputy path (*not tested*).
+
+## 7. Shadow test setup
+
+A full copy of the star-acquisition chain (FSM, plate solver, Target server, `robot_driver` with fake
+Teensys, fake star tracker camera) on ports 4197/4902/4907/4931/4990. It can run next to the real
+servers without touching them. The scripts are on Navis in `~/pyxis_build_20261207/st_test/`
+(`up.sh`, `st_run.py`, `down.sh`); they are not in git yet. Note: the plate solver uses the current
+time, so in daytime the replayed star field is below the horizon and the new altitude check stops it,
+which is expected.
+
+## 8. Still open / not verified
+
+- Nothing in the robot controller changes has been run with the robot actually moving: translation,
+  blind slew and closed loop on a real robot are still to do.
+- Which sign of the tracking gains (`RC.set_gains`) worked in earlier on-sky tracking is not recorded
+  anywhere we could find. With the azimuth fix, positive gains should turn the same way as the blind
+  slew.
+- The Teensy firmware has no "stop if no command arrives" timeout and no elevation limit.
+- The deputies need `git pull`, a rebuild, and restarted servers before they get any of this.
+- CENTROIDING (fine-star-tracker centroid tracking) is still not reachable from the FSM.
+
+## Checklist for the next motion / on-sky test
+
+1. Set the target on the Navis Target tab first.
+2. Before START, check that `RC.status` answers and that the robot is idle.
+3. Watch the first blind slew in each axis and be ready to stop it (GUI STOP, or `stop_STprocess`).
+   Note whether it turns towards the star.
+4. Try the closed loop with small gains first and note the sign that works. Please add it here.
+5. For coarse-metrology alignment (Start Align), keep someone at the deputy, ready to press Stop Align.
