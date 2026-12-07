@@ -728,7 +728,11 @@ class FSM:
                                 #Check if the client is alive by sending a status command.
                                 #We expect a json structure as a response.
                                 #The client_socket will handle the connection and disconnection.
-                                response = client.socket.send_command(client.prefix + ".status")
+                                # Local fix 2026-12-08: deputy aux servers are asked DA.reqpower (same
+                                # power JSON): Dextra's aux server (older build) has no DA.status and
+                                # answers {"error":"_Map_base::at"}, so its battery was never read.
+                                status_cmd = "DA.reqpower" if client.prefix == "DA" else client.prefix + ".status"
+                                response = client.socket.send_command(status_cmd)
                                 if not client.socket.connected:
                                     raise ConnectionError(f"Status request failed: {response}")
                                 client.status = json.loads(response)
