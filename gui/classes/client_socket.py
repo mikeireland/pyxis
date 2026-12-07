@@ -120,16 +120,16 @@ class ClientSocket:
         
 
         #Edited by Qianhui: log all commands sent to the server with a timestamp
+    def log_file_name(self):
+        """Log file for this port, e.g. 4300 or 24300 (external) -> Sinistra_log.txt"""
+        names = {40: "FSM_log.txt", 41: "Navis_log.txt", 42: "Dextra_log.txt", 43: "Sinistra_log.txt"}
+        try:
+            return names.get((int(self.Port) % 10000) // 100, "Other_log.txt") # % 10000 strips any external port offset
+        except ValueError:
+            return "Other_log.txt"
+
     def log_command(self, command):
-        if self.Port.startswith("40"):
-            log_file_name = "FSM_log.txt"
-        if self.Port.startswith("41"):
-            log_file_name = "Navis_log.txt"
-        elif self.Port.startswith("42"):
-            log_file_name = "Dextra_log.txt"
-        elif self.Port.startswith("43"):
-            log_file_name = "Sinistra_log.txt"
-        with open(self.logdir + "/"+log_file_name, "a") as log_file:
+        with open(self.logdir + "/" + self.log_file_name(), "a") as log_file:
             try:
                 log_file.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} - Sent: {command}\n")
             except:
@@ -138,15 +138,7 @@ class ClientSocket:
 
     def log_response(self, response):
         """Log the response received from the server."""
-        if self.Port.startswith("40"):
-            log_file_name = "FSM_log.txt"
-        if self.Port.startswith("41"):
-            log_file_name = "Navis_log.txt"
-        elif self.Port.startswith("42"):
-            log_file_name = "Dextra_log.txt"
-        elif self.Port.startswith("43"):
-            log_file_name = "Sinistra_log.txt"
-        with open(self.logdir+ "/"+log_file_name, "a") as log_file:
+        with open(self.logdir + "/" + self.log_file_name(), "a") as log_file:
             if "Image" in response:
                 response = "Image received"
             if "Error" in response: #Only log errors responses

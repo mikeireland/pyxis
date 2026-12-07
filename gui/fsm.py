@@ -332,16 +332,18 @@ class FSM:
             return {}
 
     def reconnect(self, client_name):
-        """Reconnect a specific client by name"""
-        try: 
+        """Reconnect a specific client by name. Accepts a plain name (internal calls)
+        or a JSON string such as "NavisRobotControl" (typed commands)."""
+        try:
             client_name = str(json.loads(client_name))
         except json.JSONDecodeError:
-            return "Invalid client name format. Please provide a valid JSON string."
+            pass # Already a plain name
         if client_name in self.clients:
             client = self.clients[client_name]
             # Set nerrors to 0, and the _run loop will reconnect.
             client.isalive = True
             client.nerrors = 0
+            return f"Reconnecting {client_name}."
         else:
             return f"Client {client_name} not found."
 
@@ -780,19 +782,13 @@ class FSM:
 #Initialise the FSM with the port from the config
 fsm = FSM(pyxis_config['IP']['FSM_port'])
 
-if pyxis_config["IP"]["UseExternal"]:
-    use_external = True 
-else:
-    use_external = False 
-# FSM is only run on the local machine so it always connects to other servers via internal IP   
+# FSM is only run on the local machine so it always connects to other servers via internal IP
+# (UseExternal in the config only sets the GUI's default)
 for robot in config:
     #For each sub tab
     for item in config[robot]:
         sub_config = config[robot][item]
-        if use_external:
-            IP = pyxis_config["IP"]["External"]
-        else:
-            IP = pyxis_config["IP"][robot]
+        IP = pyxis_config["IP"][robot]
         fsm._add_client(sub_config["name"], IP, sub_config["port"], prefix = sub_config["prefix"], n_state_machines=sub_config["n_state_machines"])
 
 if __name__ == "__main__":

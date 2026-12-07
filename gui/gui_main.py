@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 from __future__ import print_function, division
-import sys, json
+import sys, json, argparse
 import pytomlpp
 import collections
 import importlib
@@ -10,9 +10,6 @@ import os
 os.environ.setdefault("QT_OPENGL", "software")
 os.environ.setdefault("LIBGL_ALWAYS_SOFTWARE", "1")
 os.environ.setdefault("QT_XCB_GL_INTEGRATION", "none") #Added the above three lines because of OpenGL issues in Ubuntu 24
-
-
-# import argparse
 
 faulthandler.enable()
 
@@ -31,11 +28,19 @@ except:
 
 from qt_material import apply_stylesheet
 
+#Command line options
+parser = argparse.ArgumentParser(description="Pyxis server GUI")
+parser.add_argument("config", nargs="?", default="port_setup.toml", help="Port setup file (default: port_setup.toml)")
+mode = parser.add_mutually_exclusive_group()
+mode.add_argument("--external", dest="use_external", action="store_true",
+                  help="Connect through the external IP, adding External_port_offset to every port")
+mode.add_argument("--internal", dest="use_external", action="store_false",
+                  help="Connect directly to the internal (LAN) IPs")
+parser.set_defaults(use_external=None) # Neither given: use UseExternal from the config file
+args, qt_args = parser.parse_known_args()
+
 #Load config file
-if len(sys.argv) > 1:
-    config = pytomlpp.load(sys.argv[1])
-else:
-    config = pytomlpp.load("port_setup.toml")
+config = pytomlpp.load(args.config)
 
 pyxis_config = config["Pyxis"]
 config.pop("Pyxis")
@@ -99,9 +104,6 @@ class CommandOnlyWidget(QWidget):
         self.response_label.setStyleSheet("QTextEdit { background-color : black; }")
         layout.addWidget(self.response_label)
 
-    def change_ip(self, IP):
-        self.socket = ClientSocket(IP=IP, Port=self.port)
-
     def command_enter(self):
         try:
             response = self.socket.send_command(self.line_edit.text())
@@ -128,9 +130,11 @@ class PyxisGui(QTabWidget):
         self.alive_text = {}
         self.operation_statuses = {}
 
-        self.FSM_port = pyx_IPs["FSM_port"]
-        self.int_IPs = pyx_IPs["Internal"]
-        self.ext_IPs = pyx_IPs["External"]
+        # External connections go through a firewall that adds an offset to each port (e.g. 24300 -> 4300)
+        self.IPs = pyx_IPs["External"] if use_external else pyx_IPs["Internal"]
+        self.port_offset = pyx_IPs["External_port_offset"] if use_external else 0
+        self.FSM_port = self.port(pyx_IPs["FSM_port"])
+        self.FSM_address = f"tcp://{self.IPs['FSM']}:{self.FSM_port}"
 
         #Dashboard Tab
         self.tab_widgets["dashboard"] = QWidget()
@@ -140,7 +144,7 @@ class PyxisGui(QTabWidget):
         self.tab_widgets["dashboard"].setLayout(listBox)
 
         hbox = QHBoxLayout()
-        self.fsm_socket = ClientSocket(self.ext_IPs["FSM"], self.FSM_port, TIMEOUT=5000) #Changed by Qianhui: connect to FSM through external IP
+        self.fsm_socket = ClientSocket(self.IPs["FSM"], self.FSM_port, TIMEOUT=5000)
 
         hbox0 = QHBoxLayout()
 
@@ -252,22 +256,20 @@ class PyxisGui(QTabWidget):
 
             #For each sub tab
             for item in config[tab]:
-                sub_config = config[tab][item]
+                sub_config = dict(config[tab][item], port=self.port(config[tab][item]["port"]), FSM_address=self.FSM_address)
                 name = sub_config["name"]
+                IP = self.IPs[tab]
 
                 class_name = sub_config.get("module_type")
                 if class_name:
                     widget_module = class_for_name(class_name, class_name)
-                    if use_external:
-                        self.sub_tab_widgets[tab][name] = widget_module(sub_config, self.ext_IPs[tab])
-                    else:
-                        self.sub_tab_widgets[tab][name] = widget_module(sub_config, self.int_IPs[tab])
+                    self.sub_tab_widgets[tab][name] = widget_module(sub_config, IP)
                     self.tab_widgets[tab].addTab(self.sub_tab_widgets[tab][name], sub_config["tab_name"])
 
                     self.status_lights[tab][name] = QSvgWidget(self.sub_tab_widgets[tab][name].status_light)
                     self.status_texts[tab][name] = QLabel("", self)
                 elif sub_config["tab_name"] == "Plate Solver":
-                    self.sub_tab_widgets[tab][name] = CommandOnlyWidget(sub_config, self.ext_IPs[tab] if use_external else self.int_IPs[tab])
+                    self.sub_tab_widgets[tab][name] = CommandOnlyWidget(sub_config, IP)
                     self.tab_widgets[tab].addTab(self.sub_tab_widgets[tab][name], sub_config["tab_name"])
 
 
@@ -299,13 +301,9 @@ class PyxisGui(QTabWidget):
 
         self.auto_updater()
 
-    """ Function to change all the IPs. Takes in the IP dictionary"""
-    def change_IPs(self, new_IPs):
-        self.fsm_socket = ClientSocket(new_IPs["FSM"], self.FSM_port)
-        for tab in config:
-            new_IP = new_IPs[tab]
-            for item in self.sub_tab_widgets[tab]:
-                self.sub_tab_widgets[tab][item].change_ip(new_IP)
+    def port(self, port):
+        """Port to connect to, including any external (firewall) offset."""
+        return str(int(port) + self.port_offset)
 
     """ Start the specified robot's FSM processes"""
     def start_FSM(self, robot):
@@ -513,7 +511,7 @@ class PyxisGui(QTabWidget):
 
 
 # Start application
-app = QApplication(sys.argv)
+app = QApplication(sys.argv[:1] + qt_args)
 app.setStyle("Fusion")
 apply_stylesheet(app, theme='dark_amber_JH.xml')  #Design file
 
@@ -537,73 +535,23 @@ IP_external = collections.OrderedDict({k: IPs["External"] for k in ["FSM","Navis
 IP_dict["Internal"] = IP_internal
 IP_dict["External"] = IP_external
 IP_dict["FSM_port"] = IPs["FSM_port"]
+IP_dict["External_port_offset"] = int(IPs.get("External_port_offset", 0))
 
-# Add External IP info
-ip_frame_ext = QFrame()
-vbox = QVBoxLayout()
-ip_frame_ext.setLayout(vbox)
-ext_IP = pyxis_config["IP"]["External"]
-ip_connect = QLabel('External IP: %s'%(ext_IP))
-ip_connect.setStyleSheet("font-weight: bold; color: #ffd740; font-size:14px")
-# vbox.addWidget(ip_connect)
+use_external = pyxis_config["IP"]["UseExternal"] if args.use_external is None else args.use_external
+if use_external:
+    connection = f"external {IPs['External']} (port offset {IP_dict['External_port_offset']})"
+else:
+    connection = "internal LAN IPs"
+print(f"Connecting via {connection}")
 
-# Add Internal IP info
-ip_frame_int = QFrame()
-vbox = QVBoxLayout()
-ip_frame_int.setLayout(vbox)
-IPs = collections.OrderedDict({k: IPs[k] for k in ["FSM","Navis","Dextra","Sinistra"]})
-for IP_name in IPs:
-	IP = IPs[IP_name]
-	ip_connect = QLabel('%s LAN IP: %s'%(IP_name,IP))
-	ip_connect.setStyleSheet("font-weight: bold; color: #ffd740; font-size:14px")
-	# vbox.addWidget(ip_connect)
+pyxis_app = PyxisGui(pyx_IPs=IP_dict, use_external=use_external)
 
-# Button to switch between IPs
-# if pyxis_config["IP"]["UseExternal"]:
-# 	IP_button = QPushButton("Connect to Internal IP")
-# 	IP_button.setChecked(True)
-# else:
-# 	IP_button = QPushButton("Connect to External IP")
-# IP_button.setFixedWidth(220)
-# IP_button.setCheckable(True)
-# IP_button.setStyleSheet("QPushButton {background-color: #000000; border-color: #550000; color: #ffd740}")
-
-# header.addWidget(ip_frame_int)
-# header.addWidget(ip_frame_ext)
-# header.addSpacing(70)
-# header.addWidget(IP_button)
-
-ip_frame_ext.hide()
-
-pyxis_app = PyxisGui(pyx_IPs=IP_dict, use_external=pyxis_config["IP"]["UseExternal"])
-
-""" Function to change between internal and external IPs"""
-# def change_IP():
-
-#     if IP_button.isChecked():
-#         print("Connecting to External IP")
-#         IP_button.setStyleSheet("QPushButton {background-color: #550000; border-color: #550000; color: #ffd740}")
-#         IP_button.setText("Connect to Internal IP")
-#         ip_frame_int.hide()
-#         ip_frame_ext.show()
-#         pyxis_app.change_IPs(IP_dict["External"])
-
-
-#     else:
-#         print("Connecting to Internal IP")
-#         IP_button.setStyleSheet("QPushButton {background-color: #550000; border-color: #550000; color: #ffd740}")
-#         IP_button.setText("Connect to External IP")
-#         ip_frame_ext.hide()
-#         ip_frame_int.show()
-#         pyxis_app.change_IPs(IP_dict["Internal"])
-
-# IP_button.clicked.connect(change_IP)
 vbox = QVBoxLayout(main)
 
 vbox.addWidget(logo_wig)
 vbox.addWidget(pyxis_app)
 
-main.setWindowTitle("Pyxis Control")
+main.setWindowTitle(f"Pyxis Control ({connection})")
 icon_path = os.path.join(os.path.dirname(__file__), 'assets', 'telescope.jpg')
 if os.path.exists(icon_path):
     app.setWindowIcon(QIcon(icon_path))

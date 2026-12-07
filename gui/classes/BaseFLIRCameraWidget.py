@@ -16,15 +16,7 @@ except:
     print("Please install PyQt5.")
     raise UserWarning
 
-import sys,pytomlpp, zmq
-#Load config file to set up FSM connection
-if len(sys.argv) > 1:
-    config = pytomlpp.load(sys.argv[1])
-else:
-    config = pytomlpp.load("port_setup.toml")
-pyxis_config = config["Pyxis"]
-ext_IP = pyxis_config["IP"]["External"]
-FSM_port = pyxis_config["IP"]["FSM_port"]
+import zmq
 
 """ QT class for holding the camera feed """
 class FeedLabel(QLabel):
@@ -203,7 +195,7 @@ class BaseFLIRCameraWidget(RawWidget):
 
         context = zmq.Context()
         self.fsm_socket = context.socket(zmq.REQ)
-        self.fsm_socket.connect(f"tcp://{ext_IP}:{FSM_port}")
+        self.fsm_socket.connect(config["FSM_address"]) # Set by gui_main
 
         self.feed_refresh_time = int(config["feed_refresh_time"]*1000)
         self.compression_param = config["compression_param"]

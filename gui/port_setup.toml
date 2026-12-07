@@ -2,13 +2,14 @@
    refresh_time = 2 # How often to ping servers? In seconds
 
 [Pyxis.IP]
-    FSM = "192.168.1.2" # FSM IP
+    FSM = "192.168.1.3" # FSM IP
     FSM_port = "4190" # FSM Port
     Navis = "192.168.1.3" # Navis IP 
     Dextra = "192.168.1.4" # Dextra IP
     Sinistra = "192.168.1.5" # Sinistra IP
-    External = "192.168.1.3" #"150.203.91.206" # External IP
-    UseExternal = false
+    External = "150.203.91.206" # External IP
+    UseExternal = false 
+    External_port_offset = 20000 # Firewall maps external port (e.g. 24300) to local port (4300)
 
 [Navis]
 

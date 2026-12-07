@@ -91,10 +91,6 @@ class RawWidget(QWidget):
         print("NEED TO IMPLEMENT FUNCTION")
 
 
-    """ Change the IP"""
-    def change_ip(self,IP):
-        self.socket = ClientSocket(IP=IP, Port=self.port)
-
     """ What happens when you click the refresh button """
     def refresh_click(self):
         self.ask_for_status()
