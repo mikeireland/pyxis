@@ -89,7 +89,7 @@ class CommandOnlyWidget(QWidget):
 
         self.port = config["port"]
         self.prefix = config["prefix"]
-        self.socket = ClientSocket(IP=IP, Port=self.port)
+        self.socket = ClientSocket(IP=IP, Port=self.port, auto_reconnect=True)
 
         layout = QVBoxLayout(self)
         command_layout = QHBoxLayout()

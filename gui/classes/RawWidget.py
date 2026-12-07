@@ -48,7 +48,8 @@ class RawWidget(QWidget):
         self.port = config["port"]
         self.prefix = config["prefix"]
 
-        self.socket = ClientSocket(IP=IP, Port=self.port)
+        # auto_reconnect: get the connection back by itself after a timeout (see client_socket.py)
+        self.socket = ClientSocket(IP=IP, Port=self.port, auto_reconnect=True)
         #Layout the common elements
         self.full_window = QVBoxLayout()
         self.full_window.setSpacing(3)

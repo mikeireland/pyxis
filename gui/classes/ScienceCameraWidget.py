@@ -896,8 +896,12 @@ class ScienceCameraWidget(RawWidget):
         # Get image from camera server
         response = self.socket.send_command("SC.getlatestimage %s,%s"%(self.compression_param,self.feed_window.binning_flag))
         # Load the data
-        data = json.loads(json.loads(response))
-        compressed_data = np.array(data["Image"]["data"], dtype=np.uint8)
+        try:
+            data = json.loads(json.loads(response))
+            compressed_data = np.array(data["Image"]["data"], dtype=np.uint8)
+        except (ValueError, TypeError, KeyError):
+            # Not an image (e.g. "Camera not running!" right after Stop, or a timeout message): skip this frame
+            return
         # Decode the compressed data
         img_data = cv2.imdecode(compressed_data, cv2.IMREAD_UNCHANGED)
         # Turn to 8 bit image. Clip into a new float array: new numpy refuses to write
@@ -958,8 +962,11 @@ class ScienceCameraWidget(RawWidget):
         # Get data
         response = self.socket.send_command("SC.getGDarray")
         # Load the data
-        data = json.loads(json.loads(response))
-        GD_data = np.array(data["GroupDelay"], np.double)
+        try:
+            data = json.loads(json.loads(response))
+            GD_data = np.array(data["GroupDelay"], np.double)
+        except (ValueError, TypeError, KeyError):
+            return # not data (camera just stopped, or a timeout message): skip this line
         # Turn to 16 bit image
         GD_data = np.clip(GD_data*self.GD_window.contrast.getValue(), 0, 65535, GD_data)
         GD_data = GD_data.astype("uint16")
@@ -996,11 +1003,17 @@ class ScienceCameraWidget(RawWidget):
     def get_new_plot(self):
         response = self.socket.send_command(self.plot_window.func)
         if self.plot_window.func == "SC.getV2array":
-            data = json.loads(json.loads(response))
-            data = np.array(data["V2"], np.double)
+            try:
+                data = json.loads(json.loads(response))
+                data = np.array(data["V2"], np.double)
+            except (ValueError, TypeError, KeyError):
+                return # not data (camera just stopped, or a timeout message): skip this point
             self.plot_window.y = data
         else:
-            data = float((response.split(":")[1]).split('"')[0])
+            try:
+                data = float((response.split(":")[1]).split('"')[0])
+            except (ValueError, TypeError, IndexError, AttributeError):
+                return # not data (camera just stopped, or a timeout message): skip this point
             self.plot_window.x = self.plot_window.x[1:]  # Remove the first y element.
             self.plot_window.x = np.append(self.plot_window.x, self.plot_window.x[-1] + 1)  # Add a new value 1 higher than the last.
 

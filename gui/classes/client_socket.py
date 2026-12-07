@@ -22,9 +22,15 @@ import os
 TIMEOUT = 1000  # Default timeout for socket operations in milliseconds
 
 class ClientSocket:
-    def __init__(self,IP="127.0.0.1",Port="44010",TIMEOUT=TIMEOUT, logdir=None):
-        """A socket"""
+    def __init__(self,IP="127.0.0.1",Port="44010",TIMEOUT=TIMEOUT, logdir=None, auto_reconnect=False):
+        """A socket
+
+        auto_reconnect: after a timeout, try by itself to get the connection back (see
+        _try_auto_reconnect). Off by default; the GUI turns it on, the state machine does not.
+        """
         self.count=0
+        self.auto_reconnect = auto_reconnect
+        self.last_probe = 0.0
         self.Port = Port
         self.TIMEOUT = TIMEOUT
         if logdir is None:
@@ -53,6 +59,30 @@ class ClientSocket:
         except Exception:
             pass
 
+    # How often (s) a lost connection is probed, and how long (ms) a probe waits for its answer.
+    PROBE_INTERVAL = 3.0
+    PROBE_TIMEOUT = 300
+
+    def _try_auto_reconnect(self, command):
+        """After a timeout, quietly check whether the server answers again.
+
+        A server handles one command at a time, so a status poll or a frame request that arrives
+        while it is busy (connecting a camera, stopping, saving) times out and the socket is
+        marked as lost. Until now the only way back was to type e.g. "FST." in the command box.
+        Here the same harmless probe (the bare prefix, which the server answers with an error
+        and nothing else) is sent automatically, at most once every PROBE_INTERVAL seconds.
+        The real command is only sent if the probe was answered just now, so nothing is ever
+        queued for a server that is down.
+        """
+        if not self.auto_reconnect or "." not in command:
+            return False
+        now = time.time()
+        if now - self.last_probe < self.PROBE_INTERVAL:
+            return False
+        self.last_probe = now
+        self.send_command(command.split(".", 1)[0] + ".", rcvtimeo=self.PROBE_TIMEOUT)
+        return self.connected
+
     def send_command(self, command, rcvtimeo=None):
         """Send a command"""
         if rcvtimeo is None:
@@ -61,6 +91,8 @@ class ClientSocket:
         # Empty, dotless, and incomplete commands are safe to use as reconnect probes.
         if (self.connected==False):
             command_suffix = command.split(".", 1)[1] if "." in command else ""
+            if command and command_suffix and self._try_auto_reconnect(command):
+                return self.send_command(command, rcvtimeo=rcvtimeo)
             if not command or not command_suffix:
                 try:
                     self._discard_socket()

@@ -522,8 +522,10 @@ class BaseFLIRCameraWidget(RawWidget):
     def toggle_USB(self):
         if self.Connect_button.isChecked():
             print("Disconnect Camera First!")
+            self.response_label.append("Toggle USB Port not sent: disconnect the camera first.")
         else:
-            self.send_to_server('%s.resetUSBPort "%s", "%s"'%(self.prefix,self.USB_hub,self.USB_port))
+            # The server switches the port off and on and waits for the camera to come back (about 6 s)
+            self.send_to_server('%s.resetUSBPort "%s", "%s"'%(self.prefix,self.USB_hub,self.USB_port), rcvtimeo=self.SLOW_TIMEOUT)
         return 
 
     """ Reconfigure the camera"""
@@ -623,8 +625,12 @@ class BaseFLIRCameraWidget(RawWidget):
         # Get image from camera server
         response = self.socket.send_command("%s.getlatestimage %s,%s"%(self.prefix,self.compression_param,self.feed_window.binning_flag))
         # Load the data
-        data = json.loads(json.loads(response))
-        compressed_data = np.array(data["Image"]["data"], dtype=np.uint8)
+        try:
+            data = json.loads(json.loads(response))
+            compressed_data = np.array(data["Image"]["data"], dtype=np.uint8)
+        except (ValueError, TypeError, KeyError):
+            # Not an image (e.g. "Camera not running!" right after Stop, or a timeout message): skip this frame
+            return
         # Decode the compressed data
         img_data = cv2.imdecode(compressed_data, cv2.IMREAD_UNCHANGED)
         # Turn to 8 bit image. Note that we need to explicitly cast the image data to a float in new numpy versions.
