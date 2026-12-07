@@ -1,4 +1,5 @@
 #include "Decode.h"
+#include <cmath>
 
 //Takes in the two bytes representing a the signed integer version of the robot velocity
 //and converts it to to a physical velocity in SI Uniges (m/s) as a double precision float
@@ -15,6 +16,7 @@ void PhysicalDoubleToVelocityBytes(double velocity, unsigned char *byte0_ptr, un
   // (0.015 m/s, or 0.015 rad/s = 3094"/s for the goniometer) the cast used to wrap around and
   // send a large velocity of the OPPOSITE sign (e.g. +3600"/s elevation became raw -27515).
   double v_scaled = (velocity*32677.0)/0.015;
+  if (!std::isfinite(v_scaled)) v_scaled = 0.0; // Local fix 2026-12-08 (2nd review): (short)NaN is -32768 = full speed
   if (v_scaled > 32767.0) v_scaled = 32767.0;
   if (v_scaled < -32767.0) v_scaled = -32767.0;
   short int v_temp = (short int) v_scaled;

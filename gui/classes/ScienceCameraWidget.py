@@ -783,7 +783,7 @@ class ScienceCameraWidget(RawWidget):
                     # Local fix 2026-12-08: pass the 60 s timeout per command (setting
                     # socket.client.RCVTIMEO by hand was overridden to 1 s by send_command and
                     # crashed with ZMQError on the closed socket after a timeout).
-                    self.send_to_server("SC.enableFringeScan 1", rcvtimeo=60000)
+                    self.send_to_server("SC.enableFringeScan 1", rcvtimeo=180000) # 2nd review: the server may wait up to 150 s for CA.homeSDC
                     print("Starting Fringe Scanning")                 
                 else:
                     print("Stopping Fringe Scanning")

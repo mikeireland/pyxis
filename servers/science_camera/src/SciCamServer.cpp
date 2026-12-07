@@ -158,7 +158,18 @@ static int GroupDelayCallbackBody (unsigned short* data){
                 GLOB_SC_SCAN_FLAG = 0;
                 pthread_mutex_unlock(&GLOB_SC_FLAG_LOCK);
                 // SEND STOP COMMAND
-                std::string result = CA_SOCKET->send<std::string>("CA.moveSDC", 0, 1000);
+                // Local fix 2026-12-08 (2nd review): if the stop command fails, still return 1 (stop
+                // acquiring) instead of letting the wrapper below turn it into 0; try the stop once more.
+                try {
+                    std::string result = CA_SOCKET->send<std::string>("CA.moveSDC", 0, 1000);
+                } catch (const std::exception &e) {
+                    cout << "FOUND FRINGES, but stopping the fine delay stage failed (" << e.what() << "); trying once more." << endl;
+                    try {
+                        std::string result = CA_SOCKET->send<std::string>("CA.moveSDC", 0, 1000);
+                    } catch (const std::exception &e2) {
+                        cout << "WARNING: the fine delay stage may still be moving: " << e2.what() << endl;
+                    }
+                }
                 cout << "FOUND FRINGES" << endl;
                 return 1;
             }
@@ -310,8 +321,8 @@ int GroupDelayCallback (unsigned short* data){
     } catch (const std::exception &e) {
         static long failures = 0;
         if (failures++ % 100 == 0){
-            cout << "Science camera callback: a command to the chief aux server failed: " << e.what()
-                 << ". The fine delay stage may not have received its last command. (" << failures << " failures so far)" << endl;
+            cout << "Science camera callback failed: " << e.what()
+                 << ". If this was a command to the chief aux server, the fine delay stage may not have received it. (" << failures << " failures so far)" << endl;
         }
         return 0;
     }
@@ -541,15 +552,23 @@ struct SciCam: QHYCameraServer{
                         // Local fix 2026-12-08: CA.homeSDC only answers when the stage is home (up to
                         // 450000 steps at 100 us = 45 s), so allow 120 s for this one call instead of
                         // the socket's default 5 s; put the default back afterwards, also on failure.
+                        // (2nd review: 150 s, longer than the chief aux server's own 120 s limit, so its
+                        // "NOT homed" answer arrives; and do not start the scan from an unknown position.)
                         const int default_timeout = CA_SOCKET->get_timeout();
-                        CA_SOCKET->set_timeout(120000);
+                        CA_SOCKET->set_timeout(150000);
+                        std::string home_result;
                         try {
-                            std::string result = CA_SOCKET->send<std::string>("CA.homeSDC");
+                            home_result = CA_SOCKET->send<std::string>("CA.homeSDC");
                         } catch (...) {
                             CA_SOCKET->set_timeout(default_timeout);
                             throw;
                         }
                         CA_SOCKET->set_timeout(default_timeout);
+                        if (home_result.find("NOT homed") != std::string::npos){
+                            ret_msg = "Fringe scan not started: " + home_result;
+                            cout << ret_msg << endl;
+                            return ret_msg;
+                        }
 
                         // Start Camera with no frames
                         pthread_mutex_lock(&GLOB_FLAG_LOCK);
@@ -559,7 +578,8 @@ struct SciCam: QHYCameraServer{
                         cout << ret_msg << endl;
 
                         // Start scan
-                        std::string ret_msg = CA_SOCKET->send<std::string>("CA.moveSDC", -400000, GLOB_SC_SCAN_PERIOD);
+                        CA_SOCKET->send<std::string>("CA.moveSDC", -400000, GLOB_SC_SCAN_PERIOD);
+                        ret_msg = "Fringe scan started"; // Local fix 2026-12-08: the reply used to go into a shadowing local variable
 
                         pthread_mutex_lock(&GLOB_SC_FLAG_LOCK);
                         GLOB_SC_SCAN_FLAG = 1;

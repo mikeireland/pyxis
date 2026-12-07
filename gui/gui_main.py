@@ -140,7 +140,7 @@ class PyxisGui(QTabWidget):
     # FSM_POLL_TIMEOUT ms for the FSM, and after a failure skips FSM_POLL_BACKOFF s of polls. With the
     # socket's 5 s timeout the GUI was frozen almost all the time while the FSM was down.
     # Buttons (REFRESH, Status, Start, Stop, Reboot) still use the normal 5 s timeout.
-    FSM_POLL_TIMEOUT = 500   # ms
+    FSM_POLL_TIMEOUT = 1500  # ms (2nd review: the FSM can take >0.5 s to answer while it checks dead servers)
     FSM_POLL_BACKOFF = 10.0  # s
 
     def __init__(self, pyx_IPs, use_external, parent=None):

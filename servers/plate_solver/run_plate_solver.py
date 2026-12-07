@@ -481,7 +481,11 @@ if __name__ == "__main__":
                 continue
     
             # Retrieve tip/tilt offset adjustments if desired
-            if config["platesolver_index"] > 0:
+            # Local fix 2026-12-08 (2nd review): only if switched on in the config. This request never
+            # worked before (wrong command name), so tt_to_plate() has never been used: its matrix is a
+            # placeholder ("FIX SIGNS HERE"), plate_scale 14.2 is the old camera's, and the FI server
+            # reports a position even with no star. Set use_fi_tiptilt_offset = true once validated.
+            if config["platesolver_index"] > 0 and config.get("use_fi_tiptilt_offset", False):
                 if config["platesolver_index"] == 1:
                     # Local fix 2026-12-08: the command is registered as get_diff_position and the
                     # reply keys are x/y (FiberInjectionServer.cpp), so this request always failed.
@@ -532,7 +536,11 @@ if __name__ == "__main__":
                 except OSError:
                     image_key = None
                 if image_key is not None and image_key == ps_info["last_image"]:
-                    time.sleep(0.1)
+                    # (2nd review: 0.5 s, not 0.1 s - every pass also asks the target server and the
+                    # camera and writes two log lines; and say that there is no new image.)
+                    if ps_info["failed_in_a_row"] == 0:
+                        note_running(f"Waiting for a new image (last one: {filename}).")
+                    time.sleep(0.5)
                     continue
                 ps_info["last_image"] = image_key
                 # Local fix 2026-12-07 (night): keep the "cannot solve" text while images keep failing

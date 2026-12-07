@@ -23,6 +23,9 @@ struct LEDs {
 };
 
 LEDs GLOB_CM_LEDs; //Main LED struct
+// Local fix 2026-12-08 (2nd review): after a failed LEDOn/LEDOff the LED may or may not have
+// switched (the reply can be late), so the next two LED measurements are not trusted.
+int GLOB_CM_UNTRUSTED_MEASUREMENTS = 0;
 int GLOB_CM_ONFLAG = 0; //Are the LEDs on?
 int GLOB_CM_ENABLEFLAG = 0; //Is the coarse metrology to be enabled?
 
@@ -126,6 +129,11 @@ int CM_Callback (unsigned short* data){
             pthread_mutex_lock(&GLOB_CM_IMG_LOCK);
             LEDs positions = CalcLEDPosition(img_float,dark_float);//Pass the float images to CalcLEDPosition function
             pthread_mutex_unlock(&GLOB_CM_IMG_LOCK);
+            if (GLOB_CM_UNTRUSTED_MEASUREMENTS > 0){ // Local fix 2026-12-08 (2nd review), see above
+                GLOB_CM_UNTRUSTED_MEASUREMENTS--;
+                positions.LED1_x = positions.LED1_y = positions.LED2_x = positions.LED2_y = -1;
+                cout << "LED positions not trusted after a failed LED command; reporting -1." << endl;
+            }
             pthread_mutex_lock(&GLOB_CM_FLAG_LOCK);
             GLOB_CM_LEDs = positions;
             pthread_mutex_unlock(&GLOB_CM_FLAG_LOCK);
@@ -157,6 +165,7 @@ int CM_Callback (unsigned short* data){
                 DA_SOCKET->send<int>("DA.LEDOff");
             } catch (const std::exception &e) {
                 cout << "Could not switch the LED off (deputy aux server): " << e.what() << endl;
+                GLOB_CM_UNTRUSTED_MEASUREMENTS = 2; // Local fix 2026-12-08 (2nd review)
                 return 0;
             }
 
@@ -181,6 +190,7 @@ int CM_Callback (unsigned short* data){
                 DA_SOCKET->send<int>("DA.LEDOn");
             } catch (const std::exception &e) {
                 cout << "Could not switch the LED on (deputy aux server): " << e.what() << endl;
+                GLOB_CM_UNTRUSTED_MEASUREMENTS = 2; // Local fix 2026-12-08 (2nd review)
                 return 0;
             }
 

@@ -163,6 +163,9 @@ class FSM:
         # Local fix 2026-12-07 (night): what has already been sent to the servers since this
         # robot last entered READY_TO_SLEW (None = not in READY_TO_SLEW). See _run.
         self.st_ready_sent = {"Navis": None, "Dextra": None, "Sinistra": None}
+        # Local fix 2026-12-08 (2nd review): whether the alignment process has given this deputy a
+        # (possibly non-zero) translation that has not been stopped yet. _halt_deputy only acts then.
+        self.cm_moving = {"DextraRobotControl": False, "SinistraRobotControl": False}
 
     def _add_client(self, name, IP, port, prefix="", n_state_machines = 0):
         """Add a new client to the FSM"""
@@ -394,11 +397,13 @@ class FSM:
         """Local fix 2026-12-08: set the deputy's alignment translation to zero.
 
         RC.receive_AlignmentError 0, 0 is the same command the alignment loop uses, with zero
-        offsets, i.e. translate with all velocities 0. Unlike RC.stop it does not change the
-        robot's loop state. Errors are only printed: this is called on paths that are already
-        failing."""
+        offsets: translate_robot with all velocities 0. NOTE: like every alignment step, it puts
+        the deputy's robot controller into ROBOT_TRANSLATE (out of ROBOT_TRACK). So it is only sent
+        if this alignment process has itself sent the deputy a translation since the last stop
+        (self.cm_moving), never to a deputy that the alignment never moved. Errors are only
+        printed: this is called on paths that are already failing."""
         deputyRC_name = "DextraRobotControl" if deputyMet_name.startswith("Dextra") else "SinistraRobotControl"
-        if deputyRC_name not in self.clients:
+        if deputyRC_name not in self.clients or not self.cm_moving.get(deputyRC_name, False):
             return
         rc = self.clients[deputyRC_name]
         if not rc.socket.connected:
@@ -406,6 +411,7 @@ class FSM:
             return
         try:
             rc.socket.send_command("RC.receive_AlignmentError 0, 0")
+            self.cm_moving[deputyRC_name] = False
         except Exception as e:
             print(f"Could not stop the alignment translation of {deputyRC_name}: {e}")
 
@@ -479,6 +485,7 @@ class FSM:
             else:
                 if self.clients[deputyRC_name].socket.connected:
                     cmd = f'RC.receive_AlignmentError {sign * v_offset}, {h_offset}'
+                    self.cm_moving[deputyRC_name] = True # Local fix 2026-12-08 (2nd review), see _halt_deputy
                     response = self.clients[deputyRC_name].socket.send_command(cmd)
                     print(f"Sending misalignment to {deputyRC_name}. Delta_p: {dlt_p}")
                     return True
@@ -501,10 +508,12 @@ class FSM:
             self.dextra_coarse_met_state = CoarseMetState.STOP
             if self.clients["DextraRobotControl"].socket.connected:
                 response = self.clients["DextraRobotControl"].socket.send_command("RC.stop")
+                self.cm_moving["DextraRobotControl"] = False # Local fix 2026-12-08 (2nd review)
         elif deputy_name == "Sinistra":
             self.sinistra_coarse_met_state = CoarseMetState.STOP
             if self.clients["SinistraRobotControl"].socket.connected:
                 response = self.clients["SinistraRobotControl"].socket.send_command("RC.stop")
+                self.cm_moving["SinistraRobotControl"] = False # Local fix 2026-12-08 (2nd review)
         else:
             print(f"Unknown deputy name: {deputy_name}. Cannot stop alignment process. Choose Dextra or Sinistra.")
         return None
