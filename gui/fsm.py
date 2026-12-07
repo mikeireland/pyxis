@@ -535,6 +535,13 @@ class FSM:
         self.keepgoing = True
         check_interval = 0.5  # Check status every 0.5 seconds
         error_threshold = 1  # Number of errors before marking a client as dead
+        # Local fix 2026-12-07: a client marked dead used to stay dead until someone sent
+        # "reconnect" (a server busy for a couple of seconds, e.g. connecting a camera, was
+        # enough). Now dead clients are probed again every dead_retry_interval seconds with a
+        # short timeout, and at most one per loop pass, so servers that are really off (e.g. a
+        # deputy that is powered down) only delay the loop by dead_probe_timeout_ms at a time.
+        dead_retry_interval = 15  # seconds between probes of a dead client
+        dead_probe_timeout_ms = 300
         while self.keepgoing:
             now = time.time()
             # Record the start time, as we want to run this at 2 Hz maximum.
@@ -589,6 +596,7 @@ class FSM:
                         self._log_event(self.status_logs["Event"], "error", "Cmd-Reply-ZMQ-Err", reply_error_message)
             
             #Now check the status of one client at a time
+            dead_probe_done = False # at most one probe of a dead client per loop pass
             for client_name, client in self.clients.items():
                 if now - client.last_check_time > check_interval:
                     client.last_check_time = now  # Update the last check time
@@ -622,6 +630,16 @@ class FSM:
                         else:
                             client.isalive = False
                             self._log_event(self.status_logs["Event"], "error", "Proc-Err", f"Server {client_name} is not responding with status, marking as dead after {client.nerrors} errors.")
+                    elif not dead_probe_done and now - getattr(client, "last_dead_probe", 0) > dead_retry_interval:
+                        # Probe a dead client again (local fix 2026-12-07, see above).
+                        dead_probe_done = True
+                        client.last_dead_probe = now
+                        response = client.socket.send_command("", rcvtimeo=dead_probe_timeout_ms)
+                        if client.socket.connected:
+                            client.socket.client.RCVTIMEO = client.socket.TIMEOUT # the probe set the short timeout on the new socket
+                            client.isalive = True
+                            client.nerrors = 0
+                            self._log_event(self.status_logs["Event"], "info", "Proc-Info", f"Server {client_name} is responding again, marking as alive.")
                     else:
                         # Here we could implement something to automatically try to restart the client.
                         """Jon has implemented this in the systemctl. !!!TODO """
