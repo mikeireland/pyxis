@@ -72,6 +72,7 @@ def toAltAz_rad(RA,DEC):
   ALT = np.arcsin(sinALT)
 
   cosA = (np.sin(radDEC) - sinALT*sinLAT)/(np.cos(ALT)*cosLAT)
+  cosA = np.clip(cosA, -1.0, 1.0) # Local fix 2026-12-08: rounding gave |cosA|>1 -> NaN azimuth near the meridian
 
   if np.sin(radHA) < 0:
       AZ = np.arccos(cosA)

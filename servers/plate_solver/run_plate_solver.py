@@ -250,6 +250,7 @@ ps_info = {
     "failed_in_a_row": 0,   # images in a row that could not be solved
     "solved": 0,            # images solved since the plate solver was last set RUNNING
     "last_solved": "",      # time of the last solved image
+    "last_image": None,     # Local fix 2026-12-08: (name, mtime, size) of the last image worked on
 }
 
 def ps_status():
@@ -281,6 +282,7 @@ def set_ps_state(state, description=""):
     ps_info["failed_in_a_row"] = 0
     if ps_state["state"] == PlateSolverState.RUNNING:
         ps_info["solved"] = 0
+        ps_info["last_image"] = None
 
 def note_running(description):
     """
@@ -481,9 +483,11 @@ if __name__ == "__main__":
             # Retrieve tip/tilt offset adjustments if desired
             if config["platesolver_index"] > 0:
                 if config["platesolver_index"] == 1:
-                    tiptilt_command = "FI.getDiffPosition [1]"
+                    # Local fix 2026-12-08: the command is registered as get_diff_position and the
+                    # reply keys are x/y (FiberInjectionServer.cpp), so this request always failed.
+                    tiptilt_command = "FI.get_diff_position 1"
                 elif config["platesolver_index"] == 2:
-                    tiptilt_command = "FI.getDiffPosition [2]"
+                    tiptilt_command = "FI.get_diff_position 2"
                 message = socket_clients["fibre_injection"].request(tiptilt_command)
                 if message is None:
                     loop_set_state(PlateSolverState.DISCONNECTED, "Could not communicate with fibre injection server")
@@ -493,7 +497,7 @@ if __name__ == "__main__":
     
                 try:
                     result = json.loads(message)
-                    raw_offset = (result["X"],result["Y"])
+                    raw_offset = (result["x"],result["y"])
                     
                     offset = tt_to_plate(config["platesolver_index"],
                                         (config["Astrometry"]["estimate_position"]["ra"],
@@ -501,7 +505,7 @@ if __name__ == "__main__":
                                          raw_offset)
                     
                 except:
-                    loop_set_state(PlateSolverState.ERROR, "Bad target format")
+                    loop_set_state(PlateSolverState.ERROR, "Bad tip/tilt reply from the fibre injection server: %s" % message)
                     offset = (0,0)
             else:
                 offset = (0,0)
@@ -518,6 +522,19 @@ if __name__ == "__main__":
             filename = message.strip('\"') 
             
             if os.path.exists(str(config["path_to_data"]+"/"+filename)):
+                # Local fix 2026-12-08: work on each image once. The camera saves a new image only
+                # every ~2 s, and solving the same file again re-sent the same, by then out of date,
+                # offsets to the robot (e.g. re-applying the pre-slew offset after a blind slew).
+                # A file that is still being written changes size, so it is looked at again.
+                try:
+                    st = os.stat(str(config["path_to_data"]+"/"+filename))
+                    image_key = (filename, st.st_mtime_ns, st.st_size)
+                except OSError:
+                    image_key = None
+                if image_key is not None and image_key == ps_info["last_image"]:
+                    time.sleep(0.1)
+                    continue
+                ps_info["last_image"] = image_key
                 # Local fix 2026-12-07 (night): keep the "cannot solve" text while images keep failing
                 if ps_info["failed_in_a_row"] == 0:
                     note_running("Filename Exists. Running solver")
@@ -567,6 +584,10 @@ if __name__ == "__main__":
                 # Navis), so this is normal at the start. Wait for the image instead of ERROR.
                 note_running(f"Waiting for an image: the camera's latest file is '{filename}', which does not exist.")
                 time.sleep(0.5)
+        else:
+            # Local fix 2026-12-08: not RUNNING - wait instead of spinning. The empty loop kept one
+            # CPU core at 100 % all the time (measured on Navis: 98 % for the idle plate solver).
+            time.sleep(0.1)
         
 #-------------
 """

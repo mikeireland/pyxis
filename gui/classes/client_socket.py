@@ -173,6 +173,8 @@ class ClientSocket:
 
     def log_response(self, response):
         """Log the response received from the server."""
+        if not isinstance(response, str): # Local fix 2026-12-08: "success"/"fail" become True/False above,
+            response = str(response)      # and `"Image" in True` raised, turning a good reply into a lost connection.
         with open(self.logdir + "/" + self.log_file_name(), "a") as log_file:
             if "Image" in response:
                 response = "Image received"

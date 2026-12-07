@@ -201,7 +201,7 @@ class FSM:
 
     def _log_fsm_status(self, logfile_path, robot, machine_id, state, description):
         if self.prev_st_logs[robot] != machine_id + str(state) + description:
-            self._log_status_helper(logfile_path, "FSM", machine_id, state, description, {time.strftime('%Y-%m-%dT%H:%M:%S')})
+            self._log_status_helper(logfile_path, "FSM", machine_id, state, description, time.strftime('%Y-%m-%dT%H:%M:%S')) # Local fix 2026-12-08: was a set literal {…}
             self.prev_st_logs[robot] = machine_id + str(state) + description
     
     def _log_client_status(self, client_name, status):
@@ -335,11 +335,18 @@ class FSM:
 
     """Reboot a specific server by name"""
     def reboot(self, reboot_client_name):
-        if reboot_client_name in fsm.clients:
-            reboot_client = fsm.clients[reboot_client_name]
+        # Local fix 2026-12-08: behave like reconnect. The old code set socket.connected = True
+        # although the socket had been closed after the failure, so the next command failed
+        # with "not a socket", and it returned None (the GUI showed "null").
+        try:
+            reboot_client_name = str(json.loads(reboot_client_name))
+        except (json.JSONDecodeError, TypeError):
+            pass
+        if reboot_client_name in self.clients:
+            reboot_client = self.clients[reboot_client_name]
             reboot_client.isalive = True  # Reset the client's alive status, assuming reboot was successful
-            reboot_client.socket.connected = True  # Reset the connection status
             reboot_client.nerrors = 0
+            return f"Reconnecting {reboot_client_name} (the server itself is not restarted)."
             # Here we can implement the actual reboot command, e.g., using systemctl
             # if reboot_client_name in systemctl_commands:
             #     if call(["systemctl", "is-active", systemctl_commands[reboot_client_name]]) != 0:
@@ -382,6 +389,25 @@ class FSM:
             print(f"Error getting LED positions: {e} for deputy {deputyMet_name}")
         return led_positions
     
+
+    def _halt_deputy(self, deputyMet_name):
+        """Local fix 2026-12-08: set the deputy's alignment translation to zero.
+
+        RC.receive_AlignmentError 0, 0 is the same command the alignment loop uses, with zero
+        offsets, i.e. translate with all velocities 0. Unlike RC.stop it does not change the
+        robot's loop state. Errors are only printed: this is called on paths that are already
+        failing."""
+        deputyRC_name = "DextraRobotControl" if deputyMet_name.startswith("Dextra") else "SinistraRobotControl"
+        if deputyRC_name not in self.clients:
+            return
+        rc = self.clients[deputyRC_name]
+        if not rc.socket.connected:
+            print(f"{deputyRC_name} is not connected: could not stop its alignment translation.")
+            return
+        try:
+            rc.socket.send_command("RC.receive_AlignmentError 0, 0")
+        except Exception as e:
+            print(f"Could not stop the alignment translation of {deputyRC_name}: {e}")
 
     def _is_zero(self, vec):
         return all(abs(v) < 1e-6 for v in vec.values())
@@ -445,6 +471,8 @@ class FSM:
             # check if the misalignment is already zero
             elif self._is_zero(alpha_1) and self._is_zero(alpha_2) and self._is_zero(dlt_p):
                 print(f"Alignment is already perfect in {deputyMet_name}. No need to adjust.")
+                # Local fix 2026-12-08: stop the velocity sent on the previous pass, or it overshoots.
+                self._halt_deputy(deputyMet_name)
                 return True
             
             #Pass the misalignment to the corresponding robot controller
@@ -665,9 +693,13 @@ class FSM:
                 if self.clients[CoarseMet].socket.connected and CMstate != CoarseMetState.STOP:
                     if CMstate == CoarseMetState.RESET:
                     # If the DextraCoarseMet is connected, and the camera is running, we can transition to FINDING_LEDS
-                        if self.clients[CoarseMet].status == "Camera Waiting":
+                        # Local fix 2026-12-08: the status is the parsed JSON reply {"camstate": "..."},
+                        # not a string, so the old comparisons never matched and the coarse metrology
+                        # process could never leave RESET.
+                        camstate = self.clients[CoarseMet].status.get("camstate", "") if isinstance(self.clients[CoarseMet].status, dict) else str(self.clients[CoarseMet].status)
+                        if camstate == "Camera Waiting":
                             print(f"{CoarseMet} camera is waiting, please start exposure.")
-                        elif "Camera Running" in self.clients[CoarseMet].status:
+                        elif camstate.startswith("Camera Running"):
                             # If the camera is running, we can transition to FINDING_LEDS
                             setattr(self, state_attr, CoarseMetState.FINDING_LEDS)
                             print(f"{CoarseMet} state changed to FINDING_LEDS.")
@@ -699,6 +731,10 @@ class FSM:
                         result = self.pupil_aquiring(f"{CoarseMet}")
                         #If the alignment process was failed, we reset the state to RESET.
                         if not result:
+                            # Local fix 2026-12-08: the deputy keeps the last velocity it was sent
+                            # (RC.receive_AlignmentError -> translate), so stop it before going back
+                            # to RESET. Otherwise it drifts on with nothing watching it.
+                            self._halt_deputy(CoarseMet)
                             setattr(self, state_attr, CoarseMetState.RESET)
                             print(f"Alignment process failed in {CoarseMet}, returning state to RESET.")
                         else:
@@ -709,6 +745,10 @@ class FSM:
                 elif CMstate != CoarseMetState.STOP:
                     # If the DextraCoarseMet is not connected, we try to connect to it.
                     print(f"{CoarseMet} is not connected to FSM, trying to reconnect.")
+                    # Local fix 2026-12-08: without the metrology camera nothing corrects the deputy
+                    # any more, so stop the translation it was last given.
+                    if CMstate in (CoarseMetState.AQUIRING, CoarseMetState.TRACKING):
+                        self._halt_deputy(CoarseMet)
                     self.reconnect(CoarseMet)
                     setattr(self, state_attr, CoarseMetState.RESET)
                     time.sleep(0.01)  # Sleep to avoid busy waiting
