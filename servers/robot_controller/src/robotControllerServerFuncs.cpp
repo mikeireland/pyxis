@@ -232,11 +232,21 @@ struct RobotControlServer {
             // We need to know arcseconds per step for yaw.
             double arcsec_per_yaw_step = 295E-9/ROBOT_RADIUS/ARCSEC_TO_RAD/3;
             int current_yaw_steps = g_status.delta_motors[0] + g_status.delta_motors[1] + g_status.delta_motors[2];
-            g_yaw_target = current_yaw_steps + g_az / arcsec_per_yaw_step;
+            // Local fix 2026-12-08 (azimuth direction): the blind slew used to turn the OPPOSITE way
+            // to the closed loop. For an offset g_az > 0 it set g_vel.yaw = -3600 (yaw step sum goes
+            // up), while the closed loop below (track(): g_ygain*g_az, gains positive) gives a
+            // positive yaw velocity (yaw step sum goes down). The team's on-sky test notes from
+            // August 2025 and October 2026 both report the blind slew turning the wrong way. Neither
+            // the slew signs nor the plate solver's offset sign changed between those tests and
+            // this fix. So the blind slew now
+            // turns the same way as the closed loop with positive gains. The end-of-slew test in
+            // track() already handles g_vel.yaw > 0 (stop when the step sum is <= the target).
+            // Elevation is unchanged: blind and closed loop already agree there.
+            g_yaw_target = current_yaw_steps - g_az / arcsec_per_yaw_step;
             if (g_az > 1800)
-                g_vel.yaw = -3600;
+                g_vel.yaw = 3600;
             else if (g_az < -1800)
-                g_vel.yaw = 3600; 
+                g_vel.yaw = -3600;
             else
                 g_vel.yaw = 0.0;
             
