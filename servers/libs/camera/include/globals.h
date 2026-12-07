@@ -56,6 +56,20 @@ extern std::function<int(unsigned short*)> GLOB_CALLBACK;
 extern std::string GLOB_LATEST_FILE ;
 extern int GLOB_LATEST_IMG_INDEX;
 
+// Local fix 2026-12-08: the image buffer is allocated by the camera thread only when an acquisition
+// starts, and freed when it ends. getlatestimage (server thread) used to read it without knowing
+// whether it existed yet, or still existed: right after Start it locked a NULL or already freed
+// mutex array (segfault). Now the buffer is published and withdrawn under
+// GLOB_LATEST_IMG_INDEX_LOCK; while there is no buffer, or no frame in it yet,
+// GLOB_LATEST_IMG_INDEX is -1. Readers must hold GLOB_LATEST_IMG_INDEX_LOCK while copying a frame.
+extern size_t GLOB_IMG_BUFFER_FRAMES; // Local fix 2026-12-08: number of frames in GLOB_IMG_ARRAY (0: no buffer)
+extern size_t GLOB_IMG_BUFFER_IMSIZE; // Local fix 2026-12-08: pixels per frame in GLOB_IMG_ARRAY
+// Local fix 2026-12-08: allocate the buffer for nframes frames of imsize pixels and publish it.
+// Returns false (and allocates nothing) if the memory could not be allocated.
+bool GLOB_AllocImageBuffer(size_t imsize, size_t nframes);
+// Local fix 2026-12-08: withdraw the buffer (pointers NULL, index -1) and free it.
+void GLOB_FreeImageBuffer();
+
 // TARGET PARAMS
 extern std::string GLOB_TARGET_NAME;
 extern double GLOB_BASELINE;

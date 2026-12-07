@@ -317,7 +317,37 @@ Outputs:
     Also saves total flux to GLOB_SC_TOTAL_FLUX
 */
 void extractToMatrix(unsigned short* data, Eigen::Matrix<double, 20, 3> & O) {
-     
+
+     // Local fix 2026-12-08: the pixel positions (reference pixel, row positions, wave offsets) were
+     // never checked against the frame, so a reference pixel outside the current camera window read
+     // memory outside the frame (wrong numbers or a crash). Now, if any of the 6 x 2 rows x 10 pixels
+     // is outside the window, nothing is read: O is all zeros and a warning is printed (once per
+     // 1000 frames).
+     {
+        int width = GLOB_WIDTH;
+        int height = (width > 0) ? GLOB_IMSIZE/width : 0;
+        const int rows[6] = {GLOB_SC_CAL.pos_p1_A, GLOB_SC_CAL.pos_p1_B, GLOB_SC_CAL.pos_p1_C,
+                             GLOB_SC_CAL.pos_p2_A, GLOB_SC_CAL.pos_p2_B, GLOB_SC_CAL.pos_p2_C};
+        bool inside = (width > 0 && height > 0);
+        for (int i = 0; i < 6 && inside; i++){
+            int col0 = GLOB_SC_CAL.pos_wave + GLOB_SC_CAL.wave_offset[i];
+            if (rows[i] < 0 || rows[i] + 1 >= height || col0 < 0 || col0 + 9 >= width) inside = false;
+        }
+        if (!inside){
+            static long outside_count = 0;
+            if (outside_count++ % 1000 == 0){
+                std::cout << "WARNING: science camera pixel positions (ref pixel x=" << GLOB_SC_CAL.pos_wave
+                          << ") are outside the " << width << " x " << height
+                          << " window: no spectrum extracted. Check xref/yref and the window." << std::endl;
+            }
+            O.setZero();
+            pthread_mutex_lock(&GLOB_SC_FLAG_LOCK);
+            GLOB_SC_TOTAL_FLUX = 0;
+            pthread_mutex_unlock(&GLOB_SC_FLAG_LOCK);
+            return;
+        }
+     }
+
      // From the frame, extract pixel positions into O(utput) matrix
      // Will add two consecutive rows together
      for(int k=0;k<10;k++){

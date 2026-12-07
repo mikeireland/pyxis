@@ -320,12 +320,20 @@ static void run_cam_once(CamRecovery &rec) {
                             unsigned long save_no = 0;
 
                             // Allocate memory for the image data (given by size of image and buffer size), and mutex array
-                            GLOB_IMG_ARRAY = (unsigned short*)malloc(sizeof(unsigned short)*Fcam.imsize*Fcam.buffer_size);
-                            GLOB_IMG_MUTEX_ARRAY = (pthread_mutex_t *)malloc(sizeof(pthread_mutex_t)*Fcam.buffer_size);
-                            for(int i=0; i<Fcam.buffer_size; i++){
-                                GLOB_IMG_MUTEX_ARRAY[i] = PTHREAD_MUTEX_INITIALIZER;
+                            // Local fix 2026-12-08: allocated and published in one place (see globals.h), so that
+                            // getlatestimage never sees a half-built or freed buffer; a failed malloc stops the run
+                            // with a message instead of crashing on the first frame.
+                            if (!GLOB_AllocImageBuffer(Fcam.imsize, Fcam.buffer_size)){
+                                cerr << "ERROR: could not allocate the image buffer (" << Fcam.buffer_size << " frames of "
+                                     << Fcam.imsize << " pixels). Not starting; reduce the buffer size or the window." << endl;
+                                pthread_mutex_lock(&GLOB_FLAG_LOCK);
+                                GLOB_RUNNING = 0;
+                                GLOB_STOPPING = 0;
+                                pthread_mutex_unlock(&GLOB_FLAG_LOCK);
+                                usleep(sleeptime);
+                                continue;
                             }
-                            
+
                             // Local fix 2026-12-07 (evening): see the "finish == 3" branch below
                             int reinits_in_a_row = 0;
                             int errors_in_a_row = 0;
@@ -423,8 +431,7 @@ static void run_cam_once(CamRecovery &rec) {
                             GLOB_RUNNING = 0;
                             pthread_mutex_unlock(&GLOB_FLAG_LOCK);
                             
-                            free(GLOB_IMG_ARRAY);
-                            free(GLOB_IMG_MUTEX_ARRAY);
+                            GLOB_FreeImageBuffer(); // Local fix 2026-12-08: withdraw under the lock, then free
 
                             if ((give_up || power_cycle) && rec.can_power_cycle){
                                 rec.want = true;
@@ -458,6 +465,8 @@ static void run_cam_once(CamRecovery &rec) {
                 } catch (const std::exception &e) {
                     cerr << "Error in the camera thread: " << e.what() << endl;
                 }
+                // Local fix 2026-12-08: an exception in the middle of an acquisition skipped the free above
+                GLOB_FreeImageBuffer();
                 if (initialised){
                     try {
                         Fcam.DeinitCamera(); // Deinit camera

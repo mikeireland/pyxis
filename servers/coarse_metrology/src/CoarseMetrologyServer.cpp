@@ -149,9 +149,18 @@ int CM_Callback (unsigned short* data){
             //RB_SOCKET->send<int>("RC.receive_LED_positions", positions);
             
             //ZMQ CLIENT SEND TO AUX TURN OFF LED
-            DA_SOCKET->send<int>("DA.LEDOff");
+            // Local fix 2026-12-08: the deputy aux server may be off (deputy not powered). The socket
+            // now gives up after its timeout and throws; this used to block the camera thread forever.
+            // If the LED could not be switched off, keep the flag as it is and try again next frame
+            // (switching to "LED off" would take the next frame, with the LED still on, as the dark).
+            try {
+                DA_SOCKET->send<int>("DA.LEDOff");
+            } catch (const std::exception &e) {
+                cout << "Could not switch the LED off (deputy aux server): " << e.what() << endl;
+                return 0;
+            }
 
-        
+
             pthread_mutex_lock(&GLOB_CM_FLAG_LOCK);
             GLOB_CM_ONFLAG = 0;
             pthread_mutex_unlock(&GLOB_CM_FLAG_LOCK);
@@ -166,7 +175,14 @@ int CM_Callback (unsigned short* data){
             pthread_mutex_unlock(&GLOB_CM_IMG_LOCK);
 
             //ZMQ CLIENT SEND TO AUX TURN ON LED
-            DA_SOCKET->send<int>("DA.LEDOn");
+            // Local fix 2026-12-08: see LEDOff above. If the LED could not be switched on, stay in
+            // "LED off" and try again next frame.
+            try {
+                DA_SOCKET->send<int>("DA.LEDOn");
+            } catch (const std::exception &e) {
+                cout << "Could not switch the LED on (deputy aux server): " << e.what() << endl;
+                return 0;
+            }
 
             pthread_mutex_lock(&GLOB_CM_FLAG_LOCK);
             GLOB_CM_ONFLAG = 1;

@@ -269,12 +269,22 @@ void *runCam(void*) {
 		    strftime(run_stamp, sizeof(run_stamp), "%Y%m%dT%H%M%SZ", gmtime(&run_start));
 
 		    // Allocate memory for the image data (given by size of image and buffer size), and mutex array
-		    GLOB_IMG_ARRAY = (unsigned short*)malloc(sizeof(unsigned short)*Qcam.imsize*Qcam.buffer_size);
-		    GLOB_IMG_MUTEX_ARRAY = (pthread_mutex_t *)malloc(sizeof(pthread_mutex_t)*Qcam.buffer_size);
-		    for(int i=0; i<Qcam.buffer_size; i++){
-			    GLOB_IMG_MUTEX_ARRAY[i] = PTHREAD_MUTEX_INITIALIZER;
+		    // Local fix 2026-12-08: allocated and published in one place (see globals.h), so that
+		    // getlatestimage never sees a half-built or freed buffer. A failed malloc (e.g. full frame
+		    // with buffersize 50000 = 400 GB) stops the run with a message instead of a segfault.
+		    if (Qcam.imsize <= 0 || Qcam.buffer_size <= 0
+		        || !GLOB_AllocImageBuffer((size_t)Qcam.imsize, (size_t)Qcam.buffer_size)){
+			    printf("ERROR: could not allocate the image buffer (%d frames of %d pixels = %.1f GB). "
+			           "Not starting; reduce buffersize or the window.\n", Qcam.buffer_size, Qcam.imsize,
+			           2.0*(double)Qcam.imsize*(double)Qcam.buffer_size/1e9);
+			    pthread_mutex_lock(&GLOB_FLAG_LOCK);
+			    GLOB_RUNNING = 0;
+			    GLOB_STOPPING = 0;
+			    pthread_mutex_unlock(&GLOB_FLAG_LOCK);
+			    sleep(1);
+			    continue;
 		    }
-		    
+
 		    while (finish == 0){
 		    
 			    // Acquire the images, saving them to GLOB_IMG_ARRAY, and call "CallbackFunc"
@@ -311,8 +321,7 @@ void *runCam(void*) {
     		GLOB_RUNNING = 0;
     		pthread_mutex_unlock(&GLOB_FLAG_LOCK);
     		
-    		free(GLOB_IMG_ARRAY);
-		    free(GLOB_IMG_MUTEX_ARRAY);
+    		GLOB_FreeImageBuffer(); // Local fix 2026-12-08: withdraw under the lock, then free
 	    }
 	    
 	    sleep(1); // Sleep to save resources

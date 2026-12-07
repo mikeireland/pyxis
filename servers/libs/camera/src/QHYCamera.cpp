@@ -203,7 +203,7 @@ int QHYCamera::InitCamera(){
             printf("Bit Resolution set to: %d, success\n", pixel_format);
         } else{
             printf("Bit Resolution failure, error: %d\n", retVal);
-            getchar();
+            // Local fix 2026-12-08: getchar() removed here; under screen it blocked the camera thread forever
             return 1;
         }
     }
@@ -229,7 +229,7 @@ int QHYCamera::InitCamera(){
             printf("SetQHYCCDParam CONTROL_GAMMA set to: %f, success\n", gamma);
         } else{
             printf("SetQHYCCDParam CONTROL_GAMMA failure, error: %d\n", retVal);
-            getchar();
+            // Local fix 2026-12-08: getchar() removed here; under screen it blocked the camera thread forever
             return 1;
         }
     }
@@ -242,7 +242,7 @@ int QHYCamera::InitCamera(){
             printf("SetQHYCCDParam CONTROL_OFFSET set to: %d, success\n", black_level);
         } else{
             printf("SetQHYCCDParam CONTROL_OFFSET failure, error: %d\n", retVal);
-            getchar();
+            // Local fix 2026-12-08: getchar() removed here; under screen it blocked the camera thread forever
             return 1;
         }
     }
@@ -255,7 +255,7 @@ int QHYCamera::InitCamera(){
             printf("SetQHYCCDParam CONTROL_EXPOSURE set to: %d, success\n", exposure_time);
         } else{
             printf("SetQHYCCDParam CONTROL_EXPOSURE failure, error: %d\n", retVal);
-            getchar();
+            // Local fix 2026-12-08: getchar() removed here; under screen it blocked the camera thread forever
             return 1;
         }
     }
@@ -268,7 +268,7 @@ int QHYCamera::InitCamera(){
             printf("SetQHYCCDParam CONTROL_GAIN set to: %d, success\n", gain);
         } else{
             printf("SetQHYCCDParam CONTROL_GAIN failure, error: %d\n", retVal);
-            getchar();
+            // Local fix 2026-12-08: getchar() removed here; under screen it blocked the camera thread forever
             return 1;
         }
     } 
@@ -410,7 +410,7 @@ int QHYCamera::ReconfigureAll(int new_gain, int new_exptime, int new_width, int 
             printf("SetQHYCCDParam CONTROL_EXPOSURE set to: %d, success\n", new_exptime);
         } else{
             printf("SetQHYCCDParam CONTROL_EXPOSURE failure, error: %d\n", retVal);
-            getchar();
+            // Local fix 2026-12-08: getchar() removed here; under screen it blocked the camera thread forever
             return 1;
         }
     }
@@ -425,7 +425,7 @@ int QHYCamera::ReconfigureAll(int new_gain, int new_exptime, int new_width, int 
             printf("SetQHYCCDParam CONTROL_GAIN set to: %d, success\n", new_gain);
         } else{
             printf("SetQHYCCDParam CONTROL_GAIN failure, error: %d\n", retVal);
-            getchar();
+            // Local fix 2026-12-08: getchar() removed here; under screen it blocked the camera thread forever
             return 1;
         }
     } 
@@ -456,7 +456,7 @@ int QHYCamera::ReconfigureAll(int new_gain, int new_exptime, int new_width, int 
             printf("SetQHYCCDParam CONTROL_OFFSET set to: %d, success\n", new_blacklevel);
         } else{
             printf("SetQHYCCDParam CONTROL_OFFSET failure, error: %d\n", retVal);
-            getchar();
+            // Local fix 2026-12-08: getchar() removed here; under screen it blocked the camera thread forever
             return 1;
         }
     }
@@ -510,6 +510,11 @@ int QHYCamera::GrabFrames(unsigned long num_frames, unsigned long start_index, i
 
     // Memory for one image
     unsigned char *ImgData = (unsigned char *)malloc(length);
+    if (ImgData == NULL){ // Local fix 2026-12-08: malloc was not checked
+        printf("Could not allocate memory for one frame\n");
+        StopQHYCCDLive(pCamHandle);
+        return 1;
+    }
     memset(ImgData,0,length);
     
     unsigned int channels;
@@ -544,7 +549,9 @@ int QHYCamera::GrabFrames(unsigned long num_frames, unsigned long start_index, i
             
             // Append data to an circular buffer array
             pthread_mutex_lock(&GLOB_IMG_MUTEX_ARRAY[current_index]);
-			memcpy(GLOB_IMG_ARRAY+imsize*current_index, converted_data, imsize*2);
+			// Local fix 2026-12-08: size_t offset; imsize*current_index overflowed int for full frames
+			// (2048x2048 x more than 512 buffer slots)
+			memcpy(GLOB_IMG_ARRAY+(size_t)imsize*(size_t)current_index, converted_data, (size_t)imsize*2);
 			pthread_mutex_unlock(&GLOB_IMG_MUTEX_ARRAY[current_index]);
 			
           
@@ -582,6 +589,9 @@ int QHYCamera::GrabFrames(unsigned long num_frames, unsigned long start_index, i
                 main_result = 2;
                 break;
             }
+            // Local fix 2026-12-08: no frame ready yet. Without a pause this loop spun at 100% CPU
+            // between frames; 0.5 ms is short compared with a frame (about 4 ms at 238 frames/s).
+            usleep(500);
         }
     }
     
@@ -628,7 +638,7 @@ int QHYCamera::SaveFITS(unsigned long num_images, unsigned long start_index)
 {
     // Pointer to the FITS file; defined in fitsio.h
     fitsfile *fptr;
-    
+
     // Local fix 2026-12-07 (evening): do not fill the disk. The files are written next to
     // savefilename; "." if the name has no directory part.
     {
@@ -652,14 +662,20 @@ int QHYCamera::SaveFITS(unsigned long num_images, unsigned long start_index)
     // Take the circular buffer and put the relevant frames in a single, linear array
 	unsigned short *linear_image_array;
 	cout << imsize <<endl;
-	linear_image_array = (unsigned short*)malloc(sizeof(unsigned short)*imsize*num_images);
-	
+	// Local fix 2026-12-08: size_t sizes and offsets (imsize*index overflowed int for full frames),
+	// and check that the memory was really allocated
+	linear_image_array = (unsigned short*)malloc(sizeof(unsigned short)*(size_t)imsize*num_images);
+	if (linear_image_array == NULL){
+	    cout << "ERROR: Could not allocate memory to save " << num_images << " frames: not saving" << endl;
+	    return 1;
+	}
+
     // Fill "saving" array with images
 	unsigned long current_index;
 	for(unsigned long i=0;i<num_images;i++){
 		current_index = (start_index + i)%buffer_size;
 		pthread_mutex_lock(&GLOB_IMG_MUTEX_ARRAY[current_index]);
-		memcpy(linear_image_array+imsize*i,GLOB_IMG_ARRAY+imsize*current_index,imsize*2);
+		memcpy(linear_image_array+(size_t)imsize*i,GLOB_IMG_ARRAY+(size_t)imsize*current_index,(size_t)imsize*2);
 		pthread_mutex_unlock(&GLOB_IMG_MUTEX_ARRAY[current_index]);
 	}
 
@@ -677,112 +693,104 @@ int QHYCamera::SaveFITS(unsigned long num_images, unsigned long start_index)
     // Create new FITS file. Will overwrite file with the same name!!
     if (fits_create_file(&fptr, file_path.c_str(), &status)){
        cout << "ERROR: Could not create FITS file" << endl;
+       free(linear_image_array); // Local fix 2026-12-08: was leaked
        return( status );
     }
+
+    // Local fix 2026-12-08: one cleanup path. The early "return( status )" after each failed call
+    // below used to leave the file open and the image array allocated. Every CFITSIO routine returns
+    // at once when status is already non-zero, so after the first error the remaining calls are
+    // skipped; then the file is closed and the array freed in every case.
+
     //bitpix = 32;
     // Write the required keywords for the primary array image
-    if ( fits_create_img(fptr,  bitpix, naxis, naxes, &status) )
-         return( status );
+    fits_create_img(fptr,  bitpix, naxis, naxes, &status);
 
     long fpixel = 1;
     long nelements = naxes[0] * naxes[1] * naxes[2];
 
     // Write the image (assuming input of unsigned integers)
-    if ( fits_write_img(fptr, TUSHORT, fpixel, nelements, linear_image_array, &status) ){
-        cout << "ERROR: Could not write FITS file" << endl;
-        cout << status << endl;
-        return( status );
-    }
+    fits_write_img(fptr, TUSHORT, fpixel, nelements, linear_image_array, &status);
+
     // Configure FITS header keywords
 
     // Write starting time in UTC
-    if ( fits_write_key(fptr, TSTRING, "STARTTIME", &timestamp[0],
-         "Timestamp of Exposure UTC", &status) )
-         return( status );
+    fits_write_key(fptr, TSTRING, "STARTTIME", &timestamp[0],
+         "Timestamp of Exposure UTC", &status);
 
     // Write Target Name
-    if ( fits_write_key(fptr, TSTRING, "TARGETNAME", &GLOB_TARGET_NAME[0],
-         "Name of Target", &status) )
-         return( status );
+    fits_write_key(fptr, TSTRING, "TARGETNAME", &GLOB_TARGET_NAME[0],
+         "Name of Target", &status);
 
     // Write RA
-    if ( fits_write_key(fptr, TDOUBLE, "RA", &GLOB_RA,
-         "Right Ascension (deg)", &status) )
-         return( status );
+    fits_write_key(fptr, TDOUBLE, "RA", &GLOB_RA,
+         "Right Ascension (deg)", &status);
 
     // Write DEC
-    if ( fits_write_key(fptr, TDOUBLE, "DEC", &GLOB_DEC,
-         "Declination (deg)", &status) )
-         return( status );
+    fits_write_key(fptr, TDOUBLE, "DEC", &GLOB_DEC,
+         "Declination (deg)", &status);
 
     // Write Baseline
-    if ( fits_write_key(fptr, TDOUBLE, "BASELINE", &GLOB_BASELINE,
-         "Baseline (m)", &status) )
-         return( status );
+    fits_write_key(fptr, TDOUBLE, "BASELINE", &GLOB_BASELINE,
+         "Baseline (m)", &status);
 
     // Write Datatype
-    if ( fits_write_key(fptr, TSTRING, "DATATYPE", &GLOB_DATATYPE[0],
-         "Type of Data", &status) )
-         return( status );
+    fits_write_key(fptr, TSTRING, "DATATYPE", &GLOB_DATATYPE[0],
+         "Type of Data", &status);
 
     // Write Pixel Format
-    if ( fits_write_key(fptr, TINT, "PIXEL FORMAT", &pixel_format,
-         "Pixel Format", &status) )
-         return( status );
+    fits_write_key(fptr, TINT, "PIXEL FORMAT", &pixel_format,
+         "Pixel Format", &status);
 
     // Write Readout Mode
-    if ( fits_write_key(fptr, TINT, "READOUTMODE", &readout_mode,
-         "Readout mode", &status) )
-         return( status );
+    fits_write_key(fptr, TINT, "READOUTMODE", &readout_mode,
+         "Readout mode", &status);
 
     // Write individual exposure time
-    if ( fits_write_key(fptr, TINT, "FRAMEEXPOSURE", &exposure_time,
-         "Individual Exposure Time (us)", &status) )
-         return( status );
+    fits_write_key(fptr, TINT, "FRAMEEXPOSURE", &exposure_time,
+         "Individual Exposure Time (us)", &status);
 
     // Write total exposure time
-    if ( fits_write_key(fptr, TDOUBLE, "TOTALEXPOSURE", &total_exposure,
-         "Total Exposure Time (ms)", &status) )
-         return( status );
+    fits_write_key(fptr, TDOUBLE, "TOTALEXPOSURE", &total_exposure,
+         "Total Exposure Time (ms)", &status);
 
     // Write gain
-    if ( fits_write_key(fptr, TINT, "GAIN", &gain,
-         "Software Gain (-)", &status) )
-         return( status );
-         
+    fits_write_key(fptr, TINT, "GAIN", &gain,
+         "Software Gain (-)", &status);
+
     // Write black level
-    if ( fits_write_key(fptr, TINT, "BLACK LEVEL", &black_level,
-         "Black Level (ADU)", &status) )
-         return( status );
+    fits_write_key(fptr, TINT, "BLACK LEVEL", &black_level,
+         "Black Level (ADU)", &status);
 
     // Write height
-    if ( fits_write_key(fptr, TINT, "HEIGHT", &height,
-         "Image Height (px)", &status) )
-         return( status );
+    fits_write_key(fptr, TINT, "HEIGHT", &height,
+         "Image Height (px)", &status);
 
     // Write width
-    if ( fits_write_key(fptr, TINT, "WIDTH", &width,
-         "Image Width (px)", &status) )
-          return( status );
+    fits_write_key(fptr, TINT, "WIDTH", &width,
+         "Image Width (px)", &status);
 
     // Write offset x
-    if ( fits_write_key(fptr, TINT, "XOFFSET", &offset_x,
-         "Image X Offset (px)", &status) )
-         return( status );
+    fits_write_key(fptr, TINT, "XOFFSET", &offset_x,
+         "Image X Offset (px)", &status);
 
     // Write offset y
-    if ( fits_write_key(fptr, TINT, "YOFFSET", &offset_y,
-         "Image Y Offset (px)", &status) )
-         return( status );
+    fits_write_key(fptr, TINT, "YOFFSET", &offset_y,
+         "Image Y Offset (px)", &status);
 
     // Local fix 2026-12-07 (evening): result of the stuck column self-check at connection
-    if ( fits_write_key(fptr, TINT, "STUCKCOL", &stuck_columns,
-         "Stuck columns at connection (-1: not checked)", &status) )
-         return( status );
+    fits_write_key(fptr, TINT, "STUCKCOL", &stuck_columns,
+         "Stuck columns at connection (-1: not checked)", &status);
 
-    // Close file
+    if (status){
+        cout << "ERROR: Could not write FITS file " << savefilename << ".fits (CFITSIO status " << status << ")" << endl;
+    }
+
+    // Close file (Local fix 2026-12-08: always, with its own status so it is not skipped)
+    int close_status = 0;
+    fits_close_file(fptr, &close_status);
     free(linear_image_array);
-    fits_close_file(fptr, &status);
+    if (status == 0) status = close_status;
     // Local fix 2026-12-07 (evening): getlatestfilename always answered "NOFILESAVED" for this camera
     if (status == 0){
         cout << "Saved " << num_images << " frames to " << savefilename << ".fits" << endl;

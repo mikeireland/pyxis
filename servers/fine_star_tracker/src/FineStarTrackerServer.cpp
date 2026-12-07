@@ -136,7 +136,16 @@ int FST_Callback (unsigned short* data){
         // Send the differential positions to the robot
         cout << "Sending diff angles" << endl;
         cout << diff_angles.x << ", " << diff_angles.y << endl;
-        RB_SOCKET->send<std::string>("RC.receive_ST_angles", diff_angles.x, diff_angles.y, 0.0);
+        // Local fix 2026-12-08: (1) RC.receive_ST_angles returns nothing (JSON null), so asking for a
+        // std::string threw on every frame; take the reply as plain JSON. (2) The robot controller
+        // may be off or busy: the socket now gives up after its timeout and throws. Catch that here,
+        // in the camera thread, so the camera keeps running (an exception here used to end the
+        // connection to the camera).
+        try {
+            RB_SOCKET->send<nlohmann::json>("RC.receive_ST_angles", diff_angles.x, diff_angles.y, 0.0);
+        } catch (const std::exception &e) {
+            cout << "Could not send the star position to the robot controller: " << e.what() << endl;
+        }
 
     }
 

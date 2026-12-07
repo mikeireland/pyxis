@@ -399,7 +399,8 @@ int FLIRCamera::GrabFrames(unsigned long num_frames, unsigned long start_index, 
 
             // Append data to an allocated memory array
             pthread_mutex_lock(&GLOB_IMG_MUTEX_ARRAY[current_index]);
-			memcpy(GLOB_IMG_ARRAY+imsize*current_index, data, imsize*2);
+			// Local fix 2026-12-08: size_t offsets (int products overflow for big frames x big buffers)
+			memcpy(GLOB_IMG_ARRAY+(size_t)imsize*(size_t)current_index, data, (size_t)imsize*2);
 			pthread_mutex_unlock(&GLOB_IMG_MUTEX_ARRAY[current_index]);
 
             // Do something with the data in real time if required
@@ -475,40 +476,44 @@ int FLIRCamera::GrabFrames(unsigned long num_frames, unsigned long start_index, 
       start_index - frame number index of where in the circular buffer to start saving images
 */
 int FLIRCamera::SaveFITS(unsigned long num_images, unsigned long start_index)
-{   
+{
     //Ensure the start_index is within 999 files (Edited by Qianhui, need Mike to check)
     //unsigned long file_index = start_index % 1000; /* End of edit*/
     start_index = start_index % 1000; /* end of edit 2.0*/
-    
+
     // Pointer to the FITS file; defined in fitsio.h
     fitsfile *fptr;
 
     // Take the circular buffer and put the relevant frames in a single, linear array
 	unsigned short *linear_image_array;
 	cout << imsize <<endl;
-	linear_image_array = (unsigned short*)malloc(sizeof(unsigned short)*imsize*num_images);
-	
+	// Local fix 2026-12-08: size_t sizes and offsets, and check that the memory was really allocated
+	linear_image_array = (unsigned short*)malloc(sizeof(unsigned short)*(size_t)imsize*num_images);
+	if (linear_image_array == NULL){
+	    cout << "ERROR: Could not allocate memory to save " << num_images << " frames: not saving" << endl;
+	    return 1;
+	}
 
 	// Fill "saving" array with images
 	unsigned long current_index;
 	for(unsigned long i=0;i<num_images;i++){
 		current_index = (start_index + i)%buffer_size;
 		pthread_mutex_lock(&GLOB_IMG_MUTEX_ARRAY[current_index]);
-		memcpy(linear_image_array+imsize*i,GLOB_IMG_ARRAY+imsize*current_index,imsize*2);
+		memcpy(linear_image_array+(size_t)imsize*i,GLOB_IMG_ARRAY+(size_t)imsize*current_index,(size_t)imsize*2);
 		pthread_mutex_unlock(&GLOB_IMG_MUTEX_ARRAY[current_index]);
 	}
 
-    
+
 
     // Define filepath and name for the FITS file
     string file_path = "!" + savefilename + ".fits";
- 
+
     // Configure FITS file
     int bitpix = config["fits"]["bitpix"].value_or(20);
     long naxis = 3; // 2D image over time
     long naxes[3] = {width, height, num_images};
-    
-    
+
+
     //Coadd frames?
     if(GLOB_COADD){
         cout << "Start Coadd" << endl;
@@ -529,96 +534,92 @@ int FLIRCamera::SaveFITS(unsigned long num_images, unsigned long start_index)
        free(linear_image_array);
        return( status );
     }
+
+    // Local fix 2026-12-08: one cleanup path. The early "return( status )" after each failed call
+    // below used to leave the file open and the image array allocated. Every CFITSIO routine returns
+    // at once when status is already non-zero, so after the first error the remaining calls are
+    // skipped; then the file is closed and the array freed in every case.
+
     //bitpix = 32;
     // Write the required keywords for the primary array image
-    if ( fits_create_img(fptr,  bitpix, naxis, naxes, &status) )
-         return( status );
+    fits_create_img(fptr,  bitpix, naxis, naxes, &status);
 
     long fpixel = 1;
     long nelements = naxes[0] * naxes[1] * naxes[2];
 
     // Write the image (assuming input of unsigned integers)
-    if ( fits_write_img(fptr, TUSHORT, fpixel, nelements, linear_image_array, &status) ){
-        cout << "ERROR: Could not write FITS file" << endl;
-        cout << status << endl;
-        free(linear_image_array);
-        return( status );
-    }
+    fits_write_img(fptr, TUSHORT, fpixel, nelements, linear_image_array, &status);
+
     // Configure FITS header keywords
 
     // Write starting time in UTC
-    if ( fits_write_key(fptr, TSTRING, "STARTTIME", &timestamp[0],
-         "Timestamp of beginning of exposure UTC", &status) )
-         return( status );
+    fits_write_key(fptr, TSTRING, "STARTTIME", &timestamp[0],
+         "Timestamp of beginning of exposure UTC", &status);
 
     // Write pixel format
-    if ( fits_write_key(fptr, TSTRING, "PIXEL FORMAT", &pixel_format[0],
-         "Pixel Format", &status) )
-         return( status );
+    fits_write_key(fptr, TSTRING, "PIXEL FORMAT", &pixel_format[0],
+         "Pixel Format", &status);
 
     // Write ADC Bit Depth
-    if ( fits_write_key(fptr, TSTRING, "ADC BIT DEPTH", &adc_bit_depth[0],
-         "ADC Bit Depth", &status) )
-         return( status );
-         
+    fits_write_key(fptr, TSTRING, "ADC BIT DEPTH", &adc_bit_depth[0],
+         "ADC Bit Depth", &status);
+
     // Write Coadd Flag
-    if ( fits_write_key(fptr, TINT, "COADD_FLAG", &GLOB_COADD,
-         "Coadded Image Flag", &status) )
-         return( status );
-    
-    if(GLOB_COADD){     
+    fits_write_key(fptr, TINT, "COADD_FLAG", &GLOB_COADD,
+         "Coadded Image Flag", &status);
+
+    if(GLOB_COADD){
         // Number of frames coadded
-        if ( fits_write_key(fptr, TINT, "COADD_NUM", &num_images,
-             "Number of coadded images", &status) )
-             return( status );
+        fits_write_key(fptr, TINT, "COADD_NUM", &num_images,
+             "Number of coadded images", &status);
     }
 
     // Write individual exposure time
-    if ( fits_write_key(fptr, TINT, "FRAMEEXPOSURE", &exposure_time,
-         "Individual Exposure Time (us)", &status) )
-         return( status );
+    fits_write_key(fptr, TINT, "FRAMEEXPOSURE", &exposure_time,
+         "Individual Exposure Time (us)", &status);
 
     // Write total exposure time
-    if ( fits_write_key(fptr, TDOUBLE, "TOTALEXPOSURE", &total_exposure,
-         "Total Exposure Time (ms)", &status) )
-         return( status );
+    fits_write_key(fptr, TDOUBLE, "TOTALEXPOSURE", &total_exposure,
+         "Total Exposure Time (ms)", &status);
 
     // Write gain
-    if ( fits_write_key(fptr, TINT, "GAIN", &gain,
-         "Software Gain (dB)", &status) )
-         return( status );
-         
+    fits_write_key(fptr, TINT, "GAIN", &gain,
+         "Software Gain (dB)", &status);
+
     // Write black level
-    if ( fits_write_key(fptr, TDOUBLE, "BLACK LEVEL", &black_level,
-         "Black Level (ADU?)", &status) )
-         return( status );
+    fits_write_key(fptr, TDOUBLE, "BLACK LEVEL", &black_level,
+         "Black Level (ADU?)", &status);
 
     // Write height
-    if ( fits_write_key(fptr, TINT, "HEIGHT", &height,
-         "Image Height (px)", &status) )
-         return( status );
+    fits_write_key(fptr, TINT, "HEIGHT", &height,
+         "Image Height (px)", &status);
 
     // Write width
-    if ( fits_write_key(fptr, TINT, "WIDTH", &width,
-         "Image Width (px)", &status) )
-          return( status );
+    fits_write_key(fptr, TINT, "WIDTH", &width,
+         "Image Width (px)", &status);
 
     // Write offset x
-    if ( fits_write_key(fptr, TINT, "XOFFSET", &offset_x,
-         "Image X Offset (px)", &status) )
-         return( status );
+    fits_write_key(fptr, TINT, "XOFFSET", &offset_x,
+         "Image X Offset (px)", &status);
 
     // Write offset y
-    if ( fits_write_key(fptr, TINT, "YOFFSET", &offset_y,
-         "Image Y Offset (px)", &status) )
-         return( status );
+    fits_write_key(fptr, TINT, "YOFFSET", &offset_y,
+         "Image Y Offset (px)", &status);
 
-    // Close file
+    if (status){
+        cout << "ERROR: Could not write FITS file " << savefilename << ".fits (CFITSIO status " << status << ")" << endl;
+    }
+
+    // Close file (Local fix 2026-12-08: always, with its own status so it is not skipped)
+    int close_status = 0;
+    fits_close_file(fptr, &close_status);
     free(linear_image_array);
-    fits_close_file(fptr, &status);
-	pthread_mutex_lock(&GLOB_LATEST_FILE_LOCK);
-    GLOB_LATEST_FILE = savefilename + ".fits";
-   	pthread_mutex_unlock(&GLOB_LATEST_FILE_LOCK);
-   	
+    if (status == 0) status = close_status;
+    if (status == 0){
+	    pthread_mutex_lock(&GLOB_LATEST_FILE_LOCK);
+        GLOB_LATEST_FILE = savefilename + ".fits";
+   	    pthread_mutex_unlock(&GLOB_LATEST_FILE_LOCK);
+    }
+
     return( status );
 }

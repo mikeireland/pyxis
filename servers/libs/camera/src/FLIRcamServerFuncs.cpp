@@ -188,7 +188,7 @@ string FLIRCameraServer::reconfigure_width(int width){
     string ret_msg;
     { std::string refusal = reconfigure_refusal(); if (refusal != "") return refusal; } // local fix 2026-12-07
     pthread_mutex_lock(&GLOB_FLAG_LOCK);
-    if (((unsigned)(width-GLOB_WIDTH_MIN) <= (GLOB_WIDTH_MAX-GLOB_WIDTH_MIN)) || (width % 4 > 0)){
+    if (((unsigned)(width-GLOB_WIDTH_MIN) <= (GLOB_WIDTH_MAX-GLOB_WIDTH_MIN)) && (width % 4 == 0)){ // Local fix 2026-12-08: was "|| (width % 4 > 0)", i.e. accepted anything not a multiple of 4
         GLOB_CONFIG_PARAMS.width = width;
         GLOB_RECONFIGURE = 1;
         ret_msg = "Camera Reconfigured Width";
@@ -203,7 +203,7 @@ string FLIRCameraServer::reconfigure_height(int height){
     string ret_msg;
     { std::string refusal = reconfigure_refusal(); if (refusal != "") return refusal; } // local fix 2026-12-07
     pthread_mutex_lock(&GLOB_FLAG_LOCK);
-    if (((unsigned)(height-GLOB_HEIGHT_MIN) <= (GLOB_HEIGHT_MAX-GLOB_HEIGHT_MIN)) || (height % 4 > 0)){
+    if (((unsigned)(height-GLOB_HEIGHT_MIN) <= (GLOB_HEIGHT_MAX-GLOB_HEIGHT_MIN)) && (height % 4 == 0)){ // Local fix 2026-12-08: was "|| (height % 4 > 0)", i.e. accepted anything not a multiple of 4
         GLOB_CONFIG_PARAMS.height = height;
         GLOB_RECONFIGURE = 1;
         ret_msg = "Camera Reconfigured Height";
@@ -218,7 +218,7 @@ string FLIRCameraServer::reconfigure_offsetX(int offsetX){
     string ret_msg;
     { std::string refusal = reconfigure_refusal(); if (refusal != "") return refusal; } // local fix 2026-12-07
     pthread_mutex_lock(&GLOB_FLAG_LOCK);
-    if (((unsigned)(offsetX) <= (GLOB_WIDTH_MAX-GLOB_CONFIG_PARAMS.width)) || (offsetX % 4 > 0)){
+    if (((unsigned)(offsetX) <= (GLOB_WIDTH_MAX-GLOB_CONFIG_PARAMS.width)) && (offsetX % 4 == 0)){ // Local fix 2026-12-08: was "|| (offsetX % 4 > 0)", i.e. accepted anything not a multiple of 4
         GLOB_CONFIG_PARAMS.offsetX = offsetX;
         GLOB_RECONFIGURE = 1;
         ret_msg = "Camera Reconfigured X offset";
@@ -233,7 +233,7 @@ string FLIRCameraServer::reconfigure_offsetY(int offsetY){
     string ret_msg;
     { std::string refusal = reconfigure_refusal(); if (refusal != "") return refusal; } // local fix 2026-12-07
     pthread_mutex_lock(&GLOB_FLAG_LOCK);
-    if (((unsigned)(offsetY) <= (GLOB_HEIGHT_MAX-GLOB_CONFIG_PARAMS.height)) || (offsetY % 4 > 0)){
+    if (((unsigned)(offsetY) <= (GLOB_HEIGHT_MAX-GLOB_CONFIG_PARAMS.height)) && (offsetY % 4 == 0)){ // Local fix 2026-12-08: was "|| (offsetY % 4 > 0)", i.e. accepted anything not a multiple of 4
         GLOB_CONFIG_PARAMS.offsetY = offsetY;
         GLOB_RECONFIGURE = 1;
         ret_msg = "Camera Reconfigured Y offset";
@@ -372,6 +372,14 @@ string FLIRCameraServer::startcam(int num_frames, int coadd_flag){
 			if(GLOB_RECONFIGURE == 0 and GLOB_STOPPING == 0){
 			    if(coadd_flag == 1 and num_frames > 50){
 				    ret_msg = "Too many frames to coadd! Maximum is 50";
+				} else if (num_frames < 0){ // Local fix 2026-12-08
+				    ret_msg = "Number of frames must be 0 (continuous, no saving) or more!";
+				} else if (num_frames > GLOB_CONFIG_PARAMS.buffersize){
+				    // Local fix 2026-12-08: a FITS file is copied out of the circular buffer after the frames
+				    // were taken, so more frames per file than buffer slots gave files with frames
+				    // overwritten (repeated / out of order). 0 (continuous, no saving) is still fine.
+				    ret_msg = "Too many frames per file! At most the buffer size (" + std::to_string(GLOB_CONFIG_PARAMS.buffersize)
+				              + "); reconfigure the buffer size first, or use 0 for continuous without saving.";
 				} else{
 				    pthread_mutex_lock(&GLOB_FLAG_LOCK);
 				    GLOB_NUMFRAMES = num_frames;
@@ -517,24 +525,30 @@ string FLIRCameraServer::getlatestimage(int compression, int binning){
 		if(GLOB_RUNNING == 1){
 			if(GLOB_RECONFIGURE == 0 and GLOB_STOPPING == 0){
 			    cout << "starting image proc" << endl;
-			    // Get latest index
-				pthread_mutex_lock(&GLOB_LATEST_IMG_INDEX_LOCK);
-				int img_index = GLOB_LATEST_IMG_INDEX;
-				pthread_mutex_unlock(&GLOB_LATEST_IMG_INDEX_LOCK);
-
-                // Make space for the image to send
-				unsigned short *ret_image_array;
-				ret_image_array = (unsigned short*)malloc(sizeof(unsigned short)*GLOB_IMSIZE);
-
-                // Retrieve image
-				pthread_mutex_lock(&GLOB_IMG_MUTEX_ARRAY[img_index]);
-				memcpy(ret_image_array,GLOB_IMG_ARRAY+GLOB_IMSIZE*img_index,GLOB_IMSIZE*2);
-				pthread_mutex_unlock(&GLOB_IMG_MUTEX_ARRAY[img_index]);
-
-                int height = GLOB_IMSIZE/GLOB_WIDTH;
-
-                // Make OpenCV matrix from image array
-				cv::Mat mat (height,GLOB_WIDTH,CV_16U,ret_image_array);
+			    // Local fix 2026-12-08: copy the latest frame while holding GLOB_LATEST_IMG_INDEX_LOCK, and only
+			    // if the buffer exists and holds a frame (see globals.h). Right after Start the camera
+			    // thread has not allocated the buffer yet (it looks at the Start flag about once a second);
+			    // this used to lock a NULL or freed mutex array and crash the server. Offsets are size_t.
+			    int width = GLOB_WIDTH;
+			    int imsize = GLOB_IMSIZE;
+			    cv::Mat mat;
+			    bool have_frame = false;
+			    if (width > 0 && imsize > 0 && imsize % width == 0){
+				    mat.create(imsize/width, width, CV_16U);
+				    pthread_mutex_lock(&GLOB_LATEST_IMG_INDEX_LOCK);
+				    int img_index = GLOB_LATEST_IMG_INDEX;
+				    if (GLOB_IMG_ARRAY != NULL && GLOB_IMG_MUTEX_ARRAY != NULL && img_index >= 0
+				        && (size_t)img_index < GLOB_IMG_BUFFER_FRAMES && GLOB_IMG_BUFFER_IMSIZE == (size_t)imsize){
+					    pthread_mutex_lock(&GLOB_IMG_MUTEX_ARRAY[img_index]);
+					    memcpy(mat.data, GLOB_IMG_ARRAY+(size_t)imsize*(size_t)img_index, (size_t)imsize*2);
+					    pthread_mutex_unlock(&GLOB_IMG_MUTEX_ARRAY[img_index]);
+					    have_frame = true;
+				    }
+				    pthread_mutex_unlock(&GLOB_LATEST_IMG_INDEX_LOCK);
+			    }
+			    if (!have_frame){
+				    return "Camera starting: no frame yet!";
+			    }
                 cout << "converting mat" << endl;
                 mat.convertTo(mat, CV_8U, 1/256.0); // CONVERT TO 8 BIT
                 
@@ -574,9 +588,6 @@ string FLIRCameraServer::getlatestimage(int compression, int binning){
 
                 //Attach to message
 				ret_msg = s;
-				
-			    //Free image
-				free(ret_image_array);
 			}else{
 				ret_msg = "Camera Busy!";
 			}

@@ -50,12 +50,18 @@ cv::Point2d getCentroidCOG(const cv::Mat &image, const cv::Point &center, int in
         gridy.push_back(i);
         }
     meshgrid(gridx, gridy, XX, YY);
-    XX.convertTo(XX, img.type());
-    YY.convertTo(YY, img.type());
-    
+    // Local fix 2026-12-08: the grids used to be converted to the image type (CV_16U), so XX.mul(img)
+    // was also CV_16U and saturated at 65535 (e.g. x=8 times a pixel above 8191): biased centroids
+    // for bright spots. Do the arithmetic in double instead.
+    cv::Mat img64;
+    img.convertTo(img64, CV_64F);
+    XX.convertTo(XX, CV_64F);
+    YY.convertTo(YY, CV_64F);
+
     // Get centre of gravity centroid position
-    x = double(cv::sum(XX.mul(img))[0]) / cv::sum(img)[0];
-    y = double(cv::sum(YY.mul(img))[0]) / cv::sum(img)[0];
+    double total = cv::sum(img64)[0];
+    x = cv::sum(XX.mul(img64))[0] / total;
+    y = cv::sum(YY.mul(img64))[0] / total;
     return cv::Point2d(x, y) + static_cast<cv::Point2d>(sub_rect.tl());
 }
 
@@ -141,7 +147,11 @@ cv::Point2d getCentroidWCOG(const cv::Mat &image, const cv::Point &center, const
     x = double(cv::sum(XX.mul(weighted_image))[0]) / cv::sum(weighted_image)[0];
     y = double(cv::sum(YY.mul(weighted_image))[0]) / cv::sum(weighted_image)[0];
  
-    return (cv::Point2d(x, y) + static_cast<cv::Point2d>(sub_rect.tl()))*gain;
+    // Local fix 2026-12-08: the WCOG gain corrects the pull of the weights towards their centre, so it
+    // scales the offset from the weight centre (the brightest pixel, "center"), not the absolute
+    // image coordinate. The old "(position)*gain" moved the spot to gain*x; with gain = 1 (all
+    // current configs) both give the same result.
+    return static_cast<cv::Point2d>(center) + (cv::Point2d(x, y) - cv::Point2d(radius, radius))*gain;
 }
 
 /*

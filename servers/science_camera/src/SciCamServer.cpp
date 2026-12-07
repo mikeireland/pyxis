@@ -79,7 +79,8 @@ Inputs:
 Output:
     return 1 if error
 */
-int GroupDelayCallback (unsigned short* data){
+// Local fix 2026-12-08: the body of the callback; GroupDelayCallback (below) calls it inside try/catch
+static int GroupDelayCallbackBody (unsigned short* data){
     int ret_val;
 
     // Stage 0: Measure darks!
@@ -296,6 +297,24 @@ int GroupDelayCallback (unsigned short* data){
     }
     GLOB_SC_PRINT_COUNTER++;
     return 0;
+}
+
+/* Local fix 2026-12-08: the callback runs in the camera thread and talks to the chief aux server
+   (CA.moveSDC, CA.SDCpos). That call used to wait forever when the server did not answer; the client
+   socket now gives up after its timeout and throws. An exception escaping from here would end the
+   whole server process (nothing catches it in the QHY camera thread), so catch it, say so, and carry
+   on with the next frame. */
+int GroupDelayCallback (unsigned short* data){
+    try {
+        return GroupDelayCallbackBody(data);
+    } catch (const std::exception &e) {
+        static long failures = 0;
+        if (failures++ % 100 == 0){
+            cout << "Science camera callback: a command to the chief aux server failed: " << e.what()
+                 << ". The fine delay stage may not have received its last command. (" << failures << " failures so far)" << endl;
+        }
+        return 0;
+    }
 }
 
 
@@ -519,7 +538,18 @@ struct SciCam: QHYCameraServer{
                         cout << ret_msg << endl;
 
                         // MAY NEED TO WAIT FOR HOME TO COMPLETE
-                        std::string result = CA_SOCKET->send<std::string>("CA.homeSDC");
+                        // Local fix 2026-12-08: CA.homeSDC only answers when the stage is home (up to
+                        // 450000 steps at 100 us = 45 s), so allow 120 s for this one call instead of
+                        // the socket's default 5 s; put the default back afterwards, also on failure.
+                        const int default_timeout = CA_SOCKET->get_timeout();
+                        CA_SOCKET->set_timeout(120000);
+                        try {
+                            std::string result = CA_SOCKET->send<std::string>("CA.homeSDC");
+                        } catch (...) {
+                            CA_SOCKET->set_timeout(default_timeout);
+                            throw;
+                        }
+                        CA_SOCKET->set_timeout(default_timeout);
 
                         // Start Camera with no frames
                         pthread_mutex_lock(&GLOB_FLAG_LOCK);

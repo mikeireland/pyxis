@@ -40,7 +40,7 @@ struct centroid_settings{
     int interp_size;
     int gaussian_radius;
     int window_size;
-    int gain;
+    double gain; // Local fix 2026-12-08: was int, so a gain of e.g. 1.2 in the config was never used
     cv::Mat weights;
 };
 
@@ -150,7 +150,7 @@ ROI calcROI(){
     } else {
         xoffset = sCentroid.target_pos.x - c_fine.window_size/2;
     }
-    if (dCentroid.target_pos.y < sCentroid.target_pos.x){
+    if (dCentroid.target_pos.y < sCentroid.target_pos.y){ // Local fix 2026-12-08: compared .y with .x
         yoffset = dCentroid.target_pos.y - c_fine.window_size/2;
     } else {
         yoffset = sCentroid.target_pos.y - c_fine.window_size/2;
@@ -163,6 +163,21 @@ ROI calcROI(){
     ret_ROI.offset_y = roundDown(yoffset,4);
 
     return ret_ROI;
+}
+
+// Local fix 2026-12-08: send the tip/tilt offsets to the chief aux server without blocking the camera
+// thread for long, and without killing it. The client socket now gives up after its timeout and
+// throws (it used to wait forever, e.g. while the chief aux server was down). After a failure the
+// sending pauses for 5 s, so that the camera keeps delivering frames (and Stop still works).
+static std::chrono::steady_clock::time_point GLOB_FI_CA_RETRY_AFTER;
+static void sendTipTilt(const centroid &dextra, const centroid &sinistra){
+    if (std::chrono::steady_clock::now() < GLOB_FI_CA_RETRY_AFTER) return;
+    try {
+        CA_SOCKET->send<string>("CA.receiveRelativeTipTiltPos", dextra, sinistra, GLOB_FI_SERVO_GAIN);
+    } catch (const std::exception &e) {
+        cout << "Tip/tilt servo: could not send to the chief aux server: " << e.what() << " (next try in 5 s)" << endl;
+        GLOB_FI_CA_RETRY_AFTER = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    }
 }
 
 // Readout the centroid positions every n lines. Higher number means less readout
@@ -226,14 +241,15 @@ int FibreInjectionCallback (unsigned short* data){
         pthread_mutex_unlock(&GLOB_FI_FLAG_LOCK);
 
         // If flag is 3, send both Dextra and Sinistra differential positions
+        // (Local fix 2026-12-08: via sendTipTilt, which cannot block or kill the camera thread)
         if (GLOB_FI_TIPTILTSERVO_FLAG == 3){
-            string result = CA_SOCKET->send<string>("CA.receiveRelativeTipTiltPos", GLOB_FI_DEXTRA_CENTROIDS.diff_pos, GLOB_FI_SINISTRA_CENTROIDS.diff_pos, GLOB_FI_SERVO_GAIN);
+            sendTipTilt(GLOB_FI_DEXTRA_CENTROIDS.diff_pos, GLOB_FI_SINISTRA_CENTROIDS.diff_pos);
         } else if (GLOB_FI_TIPTILTSERVO_FLAG == 1){ // Otherwise just do Dextra
             centroid zero_pos {0.0,0.0};
-            string result = CA_SOCKET->send<string>("CA.receiveRelativeTipTiltPos", GLOB_FI_DEXTRA_CENTROIDS.diff_pos, zero_pos, GLOB_FI_SERVO_GAIN);
+            sendTipTilt(GLOB_FI_DEXTRA_CENTROIDS.diff_pos, zero_pos);
         } else if (GLOB_FI_TIPTILTSERVO_FLAG == 2){ // Otherwise just do Sinistra
             centroid zero_pos {0.0,0.0};
-            string result = CA_SOCKET->send<string>("CA.receiveRelativeTipTiltPos", zero_pos, GLOB_FI_SINISTRA_CENTROIDS.diff_pos, GLOB_FI_SERVO_GAIN);
+            sendTipTilt(zero_pos, GLOB_FI_SINISTRA_CENTROIDS.diff_pos);
         } else if (GLOB_FI_SET_TARGET_FLAG){ // Set a new target position!
             pthread_mutex_lock(&GLOB_FI_FLAG_LOCK);
             GLOB_FI_DEXTRA_CENTROIDS.target_pos = DexP;
@@ -316,14 +332,14 @@ struct FiberInjection: FLIRCameraServer{
         GLOB_FI_COARSE_SETTINGS.interp_size = config["FibreInjection"]["CoarseCentroid"]["interp_size"].value_or(9);
         GLOB_FI_COARSE_SETTINGS.gaussian_radius = config["FibreInjection"]["CoarseCentroid"]["gaussian_radius"].value_or(9);
         GLOB_FI_COARSE_SETTINGS.window_size = config["FibreInjection"]["CoarseCentroid"]["window_size"].value_or(250);
-        GLOB_FI_COARSE_SETTINGS.gain = config["FibreInjection"]["CoarseCentroid"]["WCOG_gain"].value_or(1);
+        GLOB_FI_COARSE_SETTINGS.gain = config["FibreInjection"]["CoarseCentroid"]["WCOG_gain"].value_or(1.0); // Local fix 2026-12-08: double default (gain is now a double)
         double sigma = config["FibreInjection"]["CoarseCentroid"]["WCOG_sigma"].value_or(4);
         GLOB_FI_COARSE_SETTINGS.weights = centroid_funcs::weightFunction(GLOB_FI_COARSE_SETTINGS.interp_size, sigma);
 
         GLOB_FI_FINE_SETTINGS.interp_size = config["FibreInjection"]["FineCentroid"]["interp_size"].value_or(9);
         GLOB_FI_FINE_SETTINGS.gaussian_radius = config["FibreInjection"]["FineCentroid"]["gaussian_radius"].value_or(9);
         GLOB_FI_FINE_SETTINGS.window_size = config["FibreInjection"]["FineCentroid"]["window_size"].value_or(100);
-        GLOB_FI_FINE_SETTINGS.gain = config["FibreInjection"]["FineCentroid"]["WCOG_gain"].value_or(1);
+        GLOB_FI_FINE_SETTINGS.gain = config["FibreInjection"]["FineCentroid"]["WCOG_gain"].value_or(1.0); // Local fix 2026-12-08: double default (gain is now a double)
         sigma = config["FibreInjection"]["FineCentroid"]["WCOG_sigma"].value_or(4);
         GLOB_FI_FINE_SETTINGS.weights = centroid_funcs::weightFunction(GLOB_FI_FINE_SETTINGS.interp_size, sigma);
 

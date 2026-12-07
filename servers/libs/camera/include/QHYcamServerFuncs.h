@@ -50,7 +50,7 @@ string reconfigure_blacklevel(int blacklevel);
 
 string reconfigure_buffersize(float buffersize);
 
-string reconfigure_savedir(float savedir);
+string reconfigure_savedir(std::string savedir); // Local fix 2026-12-08: was float
 
 /* ##################################################### */
 
