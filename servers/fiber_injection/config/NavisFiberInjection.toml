@@ -32,14 +32,18 @@ CA_port = "4101" #Port for the chief auxillary board
 servo_gain = 0.5 #0.5 seems ok?
 
     [FibreInjection.Dextra]
-    target_x = 594 #Target x position for Dextra injection
-    target_y = 430 #Target y position for Dextra injection
+    # 2026-12-08: re-measured in the lab with LED back-injection and a corner cube at the Dextra exit,
+    # piezos at -12 V: spot at (594.9, 435.8). Was (594, 430).
+    target_x = 595 #Target x position for Dextra injection
+    target_y = 436 #Target y position for Dextra injection
     centre_x = 615 #X position of the centre of Dextra injection FOV
     centre_y = 450 #Y position of the centre of Dextra injection FOV
 
     [FibreInjection.Sinistra]
-    target_x = 632 #Target x position for Sinistra injection
-    target_y = 628 #Target y position for Sinistra injection
+    # 2026-12-08: re-measured as for Dextra (corner cube at the Sinistra exit, piezos at -12 V):
+    # spot at (633.4, 632.4). Was (632, 628).
+    target_x = 633 #Target x position for Sinistra injection
+    target_y = 632 #Target y position for Sinistra injection
     centre_x = 725 #X position of the centre of Sinistra injection FOV
     centre_y = 695 #Y position of the centre of Sinistra injection FOV
 
