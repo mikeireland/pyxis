@@ -26,6 +26,7 @@ print("Running with Python:", sys.executable)
 
 sys.path.insert(0, './classes')
 from classes.client_socket import ClientSocket
+from classes.robot_states import RC_GSS_STATES, RC_ST_STATES, state_name
 
 #Load config file
 if len(sys.argv) > 1:
@@ -108,23 +109,7 @@ ST_SERVER_STATE = {
 }
 
 # Human readable states
-# RC ST states - state definitions copied from 'Globals.h'
-RC_ST_states = {
-    0: "ST_IDLE", 
-    1: "ST_READY_TO_SLEW", 
-    2: "ST_SLEW_BLIND", 
-    3: "ST_SLEW_CLOSE", 
-    4: "ST_CENTROIDING", 
-    5: "ST_SLEW_CLOSE",
-}
-# RC GSS states - state definitions copied from 'Globals.h'
-RC_GSS_states = {
-    1: "IDLE", 
-    2: "TRANSLATE", 
-    3: "RESONANCE", 
-    4: "TRACK", 
-    5: "DISCONNECT",
-}
+# RC GSS and RC ST state names are in classes/robot_states.py (shared with the GUI)
 # PS states - copied from run_plate_solver.py, PlateSolverState
 PS_states = {
     0: "IDLE", 
@@ -194,7 +179,7 @@ class FSM:
         if self.star_tracker_states[robot] != StarTrackerState.STOP:
             if client.prefix == "RC":
                 # Update the FSM state based on the robot control status
-                server_state = status.get("st_state", 0)
+                server_state = status.get("st_status", 0) # RC ST state number
                 if server_state >= 2: #If a state that the robot control transitions to itself.
                     if self.star_tracker_states[robot] != StarTrackerState.SOFT_RESET:
                         self.star_tracker_states[robot] = ST_SERVER_STATE.get(server_state, StarTrackerState.STOP)
@@ -224,10 +209,8 @@ class FSM:
         client = self.clients[client_name]
         logfile_path = self.status_logs[client.robot]
         if client.prefix == "RC":
-            RC_ST_index = status.get("st_state", 0) # Default to ST_IDLE
-            RC_GSS_index = status.get("loop_status", 1) # Default to ROBOT_IDLE
-            state_RC_ST = RC_ST_states.get(RC_ST_index, "No state string at index: " + str(RC_ST_index))
-            state_RC_GSS = RC_GSS_states.get(RC_GSS_index, "No state string at index: " + str(RC_GSS_index))
+            state_RC_ST = state_name(RC_ST_STATES, status.get("st_status", 0)) # Default to ST_IDLE
+            state_RC_GSS = state_name(RC_GSS_STATES, status.get("loop_status", 1)) # Default to ROBOT_IDLE
 
             if self._update_client_prev_log(client, 0, state_RC_ST):
                 self._log_status_helper(logfile_path, "RC", "ST", state_RC_ST)

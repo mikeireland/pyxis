@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 from __future__ import print_function, division
 from RawWidget import RawWidget
+from robot_states import RC_GSS_STATES, RC_ST_STATES, state_name
 import json
 
 try:
@@ -410,6 +411,7 @@ class RobotControlWidget(RawWidget):
         hbox.addWidget(self.st_status_button)
         self.st_edit = QLineEdit("1")
         self.st_edit.setFixedWidth(70)
+        self.st_edit.setToolTip("\n".join(f"{n}: {name}" for n, name in RC_ST_STATES.items()))
         hbox.addWidget(self.st_edit)
         hbox.addSpacing(50)
         hbox.addStretch()
@@ -447,8 +449,6 @@ class RobotControlWidget(RawWidget):
         
     """ Request status to the server """
     def status_button_func(self):
-        rc_status_list = ["NULL", "IDLE", "Translate", "Resonance", "Track", "Disconnect"]
-        st_status_list = [ "IDLE", "Waiting", "Moving", "Tracking"]
         if (self.socket.connected):
             try:
                 recv = self.socket.send_command("RC.status")
@@ -461,18 +461,14 @@ class RobotControlWidget(RawWidget):
                     current_pitch = recv["pitch"]
                 else:
                     current_pitch = "0.0"
-                if "loop_status" in recv:
-                    loop_sttaus_number = int(recv["loop_status"])
-                    current_loop_status = rc_status_list[loop_sttaus_number]
-                if "st_status" in recv:
-                    st_status_number = int(recv["st_status"])
-                    current_st_status = st_status_list[st_status_number]
+                current_loop_status = state_name(RC_GSS_STATES, recv.get("loop_status"))
+                current_st_status = state_name(RC_ST_STATES, recv.get("st_status"))
                 self.pitchinfo.setText("{:.2f} ".format(float(current_pitch)))
                 self.rollinfo.setText("{:.2f} ".format(float(current_roll)))
                 self.robot_status.setText(current_loop_status)
                 self.st_status.setText(current_st_status)
 
-                if current_loop_status != "Disconnect":
+                if current_loop_status != "ROBOT_DISCONNECT":
                     self.update_movement()
                 else:
                     pass  # Do not update movement if disconnected
@@ -491,10 +487,11 @@ class RobotControlWidget(RawWidget):
     """ Set the star tracker status """
     def set_st_func(self, new_st_status):
         if (self.socket.connected):
-            if new_st_status in [0, 1, 2, 3, 4]:
+            if new_st_status in RC_ST_STATES:
                 recv = self.socket.send_command("RC.set_st %d"%new_st_status)
             else:
-                print("Invalid star tracker status. Please use 0, 1, 2, 3 or 4.")
+                print("Invalid RC ST state. Use one of: " +
+                      ", ".join(f"{n} ({name})" for n, name in RC_ST_STATES.items()))
                 return
         
             
