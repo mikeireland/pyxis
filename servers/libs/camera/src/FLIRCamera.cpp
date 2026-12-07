@@ -308,10 +308,30 @@ int FLIRCamera::GrabFrames(unsigned long num_frames, unsigned long start_index, 
         start = std::chrono::steady_clock::now();
 
 		int current_index = 0;
+        // Local fix 2026-12-07: wait at most (exposure + 2 s) for each frame instead of forever,
+        // and check Stop/Disconnect while waiting. A camera that stops delivering frames
+        // (e.g. the Spinnaker multi-camera problem in the TODO log) used to hang this thread,
+        // and with it Stop, Disconnect and Reconfigure.
+        const uint64_t grab_timeout_ms = (uint64_t)(exposure_time > 0 ? exposure_time : 0)/1000 + 2000;
         for (unsigned int image_cnt = 0; image_cnt < num_frames; image_cnt++){
 
             // Retrive image
-            ImagePtr ptr_result_image = pCam->GetNextImage();
+            ImagePtr ptr_result_image;
+            try {
+                ptr_result_image = pCam->GetNextImage(grab_timeout_ms);
+            } catch (Spinnaker::Exception &e) {
+                if (e.GetError() != SPINNAKER_ERR_TIMEOUT) throw;
+                cout << "No frame within " << grab_timeout_ms << " ms; still waiting" << endl;
+                if (GLOB_STOPPING == 1 || GLOB_CAM_STATUS != CAM_CONNECTED){
+                    pthread_mutex_lock(&GLOB_FLAG_LOCK);
+                    GLOB_STOPPING = 0;
+                    pthread_mutex_unlock(&GLOB_FLAG_LOCK);
+                    main_result = 1;
+                    break;
+                }
+                image_cnt--; // this frame did not arrive: try again
+                continue;
+            }
 
             // Load current raw image data into an array
             unsigned short* data = (unsigned short*)ptr_result_image->GetData();
@@ -374,6 +394,14 @@ int FLIRCamera::GrabFrames(unsigned long num_frames, unsigned long start_index, 
     }
     catch (Spinnaker::Exception &e) {
         cout << "Error: " << e.what() << endl;
+        // Local fix 2026-12-07: end this acquisition and report it (return 1), instead of
+        // returning 0, which made the caller start again at once, fail again, and never
+        // look at the Stop flag.
+        try { pCam->EndAcquisition(); } catch (Spinnaker::Exception &e2) { cout << "EndAcquisition: " << e2.what() << endl; }
+        pthread_mutex_lock(&GLOB_FLAG_LOCK);
+        GLOB_STOPPING = 0;
+        pthread_mutex_unlock(&GLOB_FLAG_LOCK);
+        return 1;
     }
     return main_result;
 }

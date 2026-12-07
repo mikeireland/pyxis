@@ -14,6 +14,41 @@
 using namespace std;
 using json = nlohmann::json;
 
+/* ---- Local fix 2026-12-07 (Pyxis lab PC, see CLAUDE.md "服务器改动"): never wait forever ----
+   Before this, connect/stop/disconnect/reconfigure each waited in an endless loop for the
+   camera thread. If that thread had died or was busy (e.g. reconfigure while running in
+   continuous mode = 10 million frames), the whole server stopped answering. */
+#include <chrono>
+static const int CONNECT_TIMEOUT_MS     = 60000;
+static const int STOP_TIMEOUT_MS        = 30000;
+static const int RECONFIGURE_TIMEOUT_MS = 30000;
+
+// Wait while cond() is true, at most timeout_ms. Returns true if cond() became false.
+template <typename F> static bool wait_while(F cond, int timeout_ms){
+    auto t0 = std::chrono::steady_clock::now();
+    while (cond()){
+        if (std::chrono::steady_clock::now() - t0 > std::chrono::milliseconds(timeout_ms)) return false;
+        usleep(1000);
+    }
+    return true;
+}
+
+// The camera thread only applies a reconfigure between acquisitions, so only accept one
+// when the camera is connected and idle. Returns "" if OK, otherwise the reason.
+static std::string reconfigure_refusal(){
+    if (GLOB_CAM_STATUS != 2) return "Camera Not Connected or Currently Connecting! Cannot reconfigure.";
+    if (GLOB_RUNNING == 1 or GLOB_STOPPING == 1) return "Camera Running! Stop the camera before reconfiguring.";
+    if (GLOB_RECONFIGURE == 1) return "Camera Busy!";
+    return "";
+}
+
+static std::string wait_reconfigured(std::string ret_msg){
+    if (!wait_while([]{ return GLOB_RECONFIGURE == 1; }, RECONFIGURE_TIMEOUT_MS))
+        return "Reconfigure not finished after 30 s! Check the camera server log.";
+    return ret_msg;
+}
+/* ---- end of local fix helpers ---- */
+
 /*
 Callback function to do nothing!
 Inputs:
@@ -86,6 +121,7 @@ Inputs:
 */
 string FLIRCameraServer::reconfigure_all(configuration c){
     string ret_msg;
+    { std::string refusal = reconfigure_refusal(); if (refusal != "") return refusal; } // local fix 2026-12-07
     pthread_mutex_lock(&GLOB_FLAG_LOCK);
     if ((unsigned)(c.gain-GLOB_GAIN_MIN) > (GLOB_GAIN_MAX-GLOB_GAIN_MIN)){
         ret_msg = "Gain out of bounds! Gain should be between "+ std::to_string(GLOB_GAIN_MIN) + " and " + std::to_string(GLOB_GAIN_MAX);
@@ -108,10 +144,7 @@ string FLIRCameraServer::reconfigure_all(configuration c){
     }
 
     pthread_mutex_unlock(&GLOB_FLAG_LOCK);
-    while (GLOB_RECONFIGURE == 1){
-        usleep(100);
-    }
-    return ret_msg;
+    return wait_reconfigured(ret_msg); // local fix 2026-12-07: bounded wait
 }
 
 
@@ -120,6 +153,7 @@ string FLIRCameraServer::reconfigure_all(configuration c){
 /* Set each parameter separately: */
 string FLIRCameraServer::reconfigure_gain(float gain){
     string ret_msg;
+    { std::string refusal = reconfigure_refusal(); if (refusal != "") return refusal; } // local fix 2026-12-07
     pthread_mutex_lock(&GLOB_FLAG_LOCK);
     if ((unsigned)(gain-GLOB_GAIN_MIN) <= (GLOB_GAIN_MAX-GLOB_GAIN_MIN)){
         GLOB_CONFIG_PARAMS.gain = gain;
@@ -130,14 +164,12 @@ string FLIRCameraServer::reconfigure_gain(float gain){
     }
     pthread_mutex_unlock(&GLOB_FLAG_LOCK);
 	
-    while (GLOB_RECONFIGURE == 1){
-        usleep(100);
-    }
-    return ret_msg;
+    return wait_reconfigured(ret_msg); // local fix 2026-12-07: bounded wait
 }
 
 string FLIRCameraServer::reconfigure_exptime(float exptime){
     string ret_msg;
+    { std::string refusal = reconfigure_refusal(); if (refusal != "") return refusal; } // local fix 2026-12-07
     pthread_mutex_lock(&GLOB_FLAG_LOCK);
     if ((unsigned)(exptime-GLOB_EXPTIME_MIN) <= (GLOB_EXPTIME_MAX-GLOB_EXPTIME_MIN)){
         GLOB_CONFIG_PARAMS.exptime = exptime;
@@ -147,14 +179,12 @@ string FLIRCameraServer::reconfigure_exptime(float exptime){
         ret_msg = "Exposure Time out of bounds! Exposure Time should be between "+ std::to_string(GLOB_EXPTIME_MIN) + " and " + std::to_string(GLOB_EXPTIME_MAX);
     }
     pthread_mutex_unlock(&GLOB_FLAG_LOCK);
-    while (GLOB_RECONFIGURE == 1){
-        usleep(100);
-    }
-    return ret_msg;
+    return wait_reconfigured(ret_msg); // local fix 2026-12-07: bounded wait
 }
 
 string FLIRCameraServer::reconfigure_width(int width){
     string ret_msg;
+    { std::string refusal = reconfigure_refusal(); if (refusal != "") return refusal; } // local fix 2026-12-07
     pthread_mutex_lock(&GLOB_FLAG_LOCK);
     if (((unsigned)(width-GLOB_WIDTH_MIN) <= (GLOB_WIDTH_MAX-GLOB_WIDTH_MIN)) || (width % 4 > 0)){
         GLOB_CONFIG_PARAMS.width = width;
@@ -164,14 +194,12 @@ string FLIRCameraServer::reconfigure_width(int width){
         ret_msg = "Width out of bounds! Width should be a multiple of 4 and between "+ std::to_string(GLOB_WIDTH_MIN) + " and " + std::to_string(GLOB_WIDTH_MAX);
     }
     pthread_mutex_unlock(&GLOB_FLAG_LOCK);
-    while (GLOB_RECONFIGURE == 1){
-        usleep(100);
-    }
-    return ret_msg;
+    return wait_reconfigured(ret_msg); // local fix 2026-12-07: bounded wait
 }
 
 string FLIRCameraServer::reconfigure_height(int height){
     string ret_msg;
+    { std::string refusal = reconfigure_refusal(); if (refusal != "") return refusal; } // local fix 2026-12-07
     pthread_mutex_lock(&GLOB_FLAG_LOCK);
     if (((unsigned)(height-GLOB_HEIGHT_MIN) <= (GLOB_HEIGHT_MAX-GLOB_HEIGHT_MIN)) || (height % 4 > 0)){
         GLOB_CONFIG_PARAMS.height = height;
@@ -181,14 +209,12 @@ string FLIRCameraServer::reconfigure_height(int height){
         ret_msg = "Height out of bounds! Height should be a multiple of 4 and between "+ std::to_string(GLOB_HEIGHT_MIN) + " and " + std::to_string(GLOB_HEIGHT_MAX);
     }
     pthread_mutex_unlock(&GLOB_FLAG_LOCK);
-    while (GLOB_RECONFIGURE == 1){
-        usleep(100);
-    }
-    return ret_msg;
+    return wait_reconfigured(ret_msg); // local fix 2026-12-07: bounded wait
 }
 
 string FLIRCameraServer::reconfigure_offsetX(int offsetX){
     string ret_msg;
+    { std::string refusal = reconfigure_refusal(); if (refusal != "") return refusal; } // local fix 2026-12-07
     pthread_mutex_lock(&GLOB_FLAG_LOCK);
     if (((unsigned)(offsetX) <= (GLOB_WIDTH_MAX-GLOB_CONFIG_PARAMS.width)) || (offsetX % 4 > 0)){
         GLOB_CONFIG_PARAMS.offsetX = offsetX;
@@ -198,14 +224,12 @@ string FLIRCameraServer::reconfigure_offsetX(int offsetX){
         ret_msg = "X offset out of bounds! Offset X should be a multiple of 4 and between 0 and " + std::to_string(GLOB_WIDTH_MAX-GLOB_CONFIG_PARAMS.width);
     }
     pthread_mutex_unlock(&GLOB_FLAG_LOCK);
-    while (GLOB_RECONFIGURE == 1){
-        usleep(100);
-    }
-    return ret_msg;
+    return wait_reconfigured(ret_msg); // local fix 2026-12-07: bounded wait
 }
 
 string FLIRCameraServer::reconfigure_offsetY(int offsetY){
     string ret_msg;
+    { std::string refusal = reconfigure_refusal(); if (refusal != "") return refusal; } // local fix 2026-12-07
     pthread_mutex_lock(&GLOB_FLAG_LOCK);
     if (((unsigned)(offsetY) <= (GLOB_HEIGHT_MAX-GLOB_CONFIG_PARAMS.height)) || (offsetY % 4 > 0)){
         GLOB_CONFIG_PARAMS.offsetY = offsetY;
@@ -215,14 +239,12 @@ string FLIRCameraServer::reconfigure_offsetY(int offsetY){
         ret_msg = "Y offset out of bounds! Offset Y should be a multiple of 4 and between 0 and " + std::to_string(GLOB_HEIGHT_MAX-GLOB_CONFIG_PARAMS.height);
     }
     pthread_mutex_unlock(&GLOB_FLAG_LOCK);
-    while (GLOB_RECONFIGURE == 1){
-        usleep(100);
-    }
-    return ret_msg;
+    return wait_reconfigured(ret_msg); // local fix 2026-12-07: bounded wait
 }
 
 string FLIRCameraServer::reconfigure_blacklevel(float blacklevel){
     string ret_msg;
+    { std::string refusal = reconfigure_refusal(); if (refusal != "") return refusal; } // local fix 2026-12-07
     pthread_mutex_lock(&GLOB_FLAG_LOCK);
     if ((unsigned)(blacklevel-GLOB_BLACKLEVEL_MIN) <= (GLOB_BLACKLEVEL_MAX-GLOB_BLACKLEVEL_MIN)){
         GLOB_CONFIG_PARAMS.blacklevel = blacklevel;
@@ -233,36 +255,29 @@ string FLIRCameraServer::reconfigure_blacklevel(float blacklevel){
     }
     pthread_mutex_unlock(&GLOB_FLAG_LOCK);
     
-    while (GLOB_RECONFIGURE == 1){
-        usleep(100);
-    }
-    return ret_msg;
+    return wait_reconfigured(ret_msg); // local fix 2026-12-07: bounded wait
 }
 
 string FLIRCameraServer::reconfigure_buffersize(int buffersize){
     string ret_msg;
+    { std::string refusal = reconfigure_refusal(); if (refusal != "") return refusal; } // local fix 2026-12-07
     pthread_mutex_lock(&GLOB_FLAG_LOCK);
     GLOB_CONFIG_PARAMS.buffersize = buffersize;
     GLOB_RECONFIGURE = 1;
     pthread_mutex_unlock(&GLOB_FLAG_LOCK);
 	ret_msg = "Camera Reconfigured Buffer Size";
-	while (GLOB_RECONFIGURE == 1){
-        usleep(100);
-    }
-    return ret_msg;
+    return wait_reconfigured(ret_msg); // local fix 2026-12-07: bounded wait
 }
 
 string FLIRCameraServer::reconfigure_savedir(std::string savedir){
     string ret_msg;
+    { std::string refusal = reconfigure_refusal(); if (refusal != "") return refusal; } // local fix 2026-12-07
     pthread_mutex_lock(&GLOB_FLAG_LOCK);
     GLOB_CONFIG_PARAMS.savedir = savedir;
     GLOB_RECONFIGURE = 1;
     pthread_mutex_unlock(&GLOB_FLAG_LOCK);
 	ret_msg = "Camera Reconfigured Save Directory";
-    while (GLOB_RECONFIGURE == 1){
-        usleep(1000);
-    }
-    return ret_msg;
+    return wait_reconfigured(ret_msg); // local fix 2026-12-07: bounded wait
 }
 
 /* ##################################################### */
@@ -278,9 +293,8 @@ string FLIRCameraServer::connectcam(){
 		pthread_create(&GLOB_CAMTHREAD, NULL, runCam, NULL);
         
         // Wait until the camera is connected or has failed to connect
-        while (GLOB_CAM_STATUS == CAM_CONNECTING){
-            usleep(1000);
-        }
+        // (local fix 2026-12-07: at most 60 s, so a hung Spinnaker call can't freeze the server)
+        wait_while([]{ return GLOB_CAM_STATUS == CAM_CONNECTING; }, CONNECT_TIMEOUT_MS);
 
         // If the camera is connected, set the status to connected
         if (GLOB_CAM_STATUS == CAM_CONNECTED){
@@ -289,6 +303,8 @@ string FLIRCameraServer::connectcam(){
             // Join the thread to clean up
             pthread_join(GLOB_CAMTHREAD, NULL);
             ret_msg = "Camera Failed to Connect!";
+        } else if (GLOB_CAM_STATUS == CAM_CONNECTING){
+            ret_msg = "Camera still connecting after 60 s! Check the server log.";
         } else ret_msg = "Invalid Camera Status!!!";
 	} else{
 		ret_msg = "Camera Already Connecting/Connected!";
@@ -301,6 +317,16 @@ string FLIRCameraServer::connectcam(){
 string FLIRCameraServer::disconnectcam(){
 	string ret_msg;
 	if(GLOB_CAM_STATUS == CAM_CONNECTED){
+		// Local fix 2026-12-07: stop a running acquisition first. The camera thread only sees
+		// the disconnect between acquisitions (continuous mode = 10 million frames).
+		if (GLOB_RUNNING == 1){
+			pthread_mutex_lock(&GLOB_FLAG_LOCK);
+			GLOB_STOPPING = 1;
+			pthread_mutex_unlock(&GLOB_FLAG_LOCK);
+			if (!wait_while([]{ return GLOB_RUNNING == 1; }, STOP_TIMEOUT_MS)){
+				return "Camera did not stop within 30 s, so not disconnecting! Check the server log.";
+			}
+		}
 		pthread_mutex_lock(&GLOB_FLAG_LOCK);
 		GLOB_CAM_STATUS = CAM_DISCONNECTED;
 		pthread_mutex_unlock(&GLOB_FLAG_LOCK);
@@ -359,10 +385,11 @@ string FLIRCameraServer::stopcam(){
 				pthread_mutex_lock(&GLOB_FLAG_LOCK);
 				GLOB_STOPPING = 1;
 				pthread_mutex_unlock(&GLOB_FLAG_LOCK);
-				while (GLOB_RUNNING == 1){
-                    usleep(1000);
-                }
 				ret_msg = "Stopping Camera Exposures";
+				// Local fix 2026-12-07: bounded wait
+				if (!wait_while([]{ return GLOB_RUNNING == 1; }, STOP_TIMEOUT_MS)){
+					ret_msg = "Camera did not stop within 30 s! Check the server log.";
+				}
 			}else{
 				ret_msg = "Camera Busy!";
 			}

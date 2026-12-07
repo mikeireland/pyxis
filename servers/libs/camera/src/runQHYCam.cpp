@@ -65,6 +65,17 @@ int reconfigure(configuration c, QHYCamera& Qcam){
 	return ret_val;
 }
 
+/* Local fix 2026-12-07: every way of failing to connect must set the status back to 0.
+   Before, most failures just ended the thread, and connectcam() waited for "connected" forever. */
+static void fail_connect(const char *why, bool release_sdk){
+    printf("Camera connection failed: %s\n", why);
+    if (release_sdk) ReleaseQHYCCDResource();
+    pthread_mutex_lock(&GLOB_FLAG_LOCK);
+    GLOB_CAM_STATUS = 0;
+    pthread_mutex_unlock(&GLOB_FLAG_LOCK);
+    pthread_exit(NULL);
+}
+
 /* Main pThread function to run the camera with a separate thread */ 
 void *runCam(void*) {
 	
@@ -83,16 +94,19 @@ void *runCam(void*) {
     // Check whether config file is readable/exists
     if (access(config_file.c_str(), R_OK) == -1) {
         cerr << "Config file is not readable" << endl;
-        pthread_mutex_lock(&GLOB_FLAG_LOCK);
-    	GLOB_CAM_STATUS = 0;
-    	string config_file = GLOB_CONFIGFILE;
-        pthread_exit(NULL);
+        fail_connect("config file is not readable", false); // (the old code also left the lock locked)
     }
 
     // Parse the configuration file
     
 	//toml::table config;
-    toml::table config = toml::parse_file(config_file);
+    toml::table config;
+    try {
+        config = toml::parse_file(config_file);
+    } catch (const std::exception &e) {
+        cerr << "Config file could not be parsed: " << e.what() << endl;
+        fail_connect("config file could not be parsed", false);
+    }
 
 	SDKVersion();
 
@@ -103,7 +117,7 @@ void *runCam(void*) {
   	}
   	else{
   		printf("Cannot initialize SDK resources, error: %d\n", retVal);
-  	    pthread_exit(NULL);
+  	    fail_connect("cannot initialize SDK resources", false);
   	}
 
   	// Scan cameras
@@ -113,7 +127,7 @@ void *runCam(void*) {
   	}
   	else{
   		printf("No QHYCCD camera found, please check USB or power.\n");
-  		pthread_exit(NULL);
+  		fail_connect("no camera found", true);
   	}
 
   	//Get first camera
@@ -136,7 +150,7 @@ void *runCam(void*) {
     	} else{
       		printf("Cannot release SDK resources, error %d.\n", retVal);
     	}
-    	pthread_exit(NULL);
+    	fail_connect("camera ID not read", false);
   	}
     // Open Camera
     qhyccd_handle *pCamHandle = OpenQHYCCD(camId);
@@ -144,10 +158,14 @@ void *runCam(void*) {
         printf("Open QHYCCD success.\n");
     }else {
         printf("Open QHYCCD failure.\n");
-        pthread_exit(NULL);
+        fail_connect("open failed", true);
     }
 
     // Get the settings for the particular camera
+    if (config.get("QHYcamera") == nullptr || config.get("QHYcamera")->as_table() == nullptr){
+        CloseQHYCCD(pCamHandle);
+        fail_connect("no [QHYcamera] table in the config file", true);
+    }
     toml::table cam_config = *config.get("QHYcamera")->as_table();
 
 
@@ -156,8 +174,9 @@ void *runCam(void*) {
 
 	 // Setup and start the camera
     if(Qcam.InitCamera()){
-    	printf("Init failed");
-    	pthread_exit(NULL);
+    	printf("Init failed\n");
+    	Qcam.DeinitCamera(); // closes the camera handle
+    	fail_connect("camera init failed", true);
     }
 
   	// Cam status of 2 indicates camera is waiting     

@@ -476,8 +476,19 @@ int QHYCamera::GrabFrames(unsigned long num_frames, unsigned long start_index, i
             pthread_mutex_unlock(&GLOB_LATEST_IMG_INDEX_LOCK);
             
 
-    	} else if(retVal != -1){
-            printf("GetQHYCCDLiveFrame failure, error: %d\n", retVal);
+    	} else {
+            if(retVal != -1){
+                printf("GetQHYCCDLiveFrame failure, error: %d\n", retVal);
+            }
+            // Local fix 2026-12-07: the Stop flag was only checked in the callback, i.e. after a
+            // frame arrived. If frames stop coming, Stop/Disconnect waited forever.
+            if (GLOB_STOPPING == 1 || GLOB_CAM_STATUS != 2){
+                pthread_mutex_lock(&GLOB_FLAG_LOCK);
+                GLOB_STOPPING = 0;
+                pthread_mutex_unlock(&GLOB_FLAG_LOCK);
+                main_result = 2;
+                break;
+            }
         }
     }
     
