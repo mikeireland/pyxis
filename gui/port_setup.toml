@@ -193,14 +193,16 @@
     USB_port = "1" #USB port number on the hub
     n_state_machines = 0
 
-    [Dextra.TargetControl]
-    tab_name = "Target" 
-    name = "DextraTargetControl" # Internal identifier
-    prefix = "TS" # Server class prefix
-    port = "4203"
-    description = "Dextra Target selector (move to FSM?)"
-    module_type = "TargetWidget" # What GUI class?
-    n_state_machines = 0
+#   Dextra's own target server was retired on 2026-12-08: every program that needs the target
+#   (the three plate solvers, the science camera) now asks the one on Navis (NavisTargetControl, 4130).
+#    [Dextra.TargetControl]
+#    tab_name = "Target"
+#    name = "DextraTargetControl" # Internal identifier
+#    prefix = "TS" # Server class prefix
+#    port = "4203"
+#    description = "Dextra Target selector (move to FSM?)"
+#    module_type = "TargetWidget" # What GUI class?
+#    n_state_machines = 0
 
     [Dextra.PlateSolver]
     tab_name = "Plate Solver"
