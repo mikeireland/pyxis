@@ -3,6 +3,7 @@ from __future__ import print_function, division
 import json, time
 from RawWidget import RawWidget
 from battery import BatteryMonitor, OK, LOW, CRITICAL, UNKNOWN # Local fix 2026-12-08
+from motor_current_gui import MotorCurrentDisplay # Local fix 2026-12-08: motor-rail current
 
 try:
     from PyQt5.QtWidgets import QPushButton, QHBoxLayout, QLabel, QGridLayout, QApplication, QMessageBox
@@ -26,6 +27,8 @@ class DepAuxControlWidget(RawWidget):
         self.last_power_attempt = 0.0
         self.last_low_beep = 0.0
         self.critical_box = None
+        self.motor_config = config # Local fix 2026-12-08: motor-current thresholds
+        self.motor_display = None  # created on the first reading (needs self.Motorcurrent)
         self.full_window.addSpacing(40)
 
         # LED controls
@@ -171,6 +174,12 @@ class DepAuxControlWidget(RawWidget):
             power_dict = None
         self.battery.add(power_dict, now)
         self._show_battery()
+        # Local fix 2026-12-08: motor-rail current level (colour of the Motor current label, beeps,
+        # one warning window when OVER). See classes/motor_current_gui.py.
+        if getattr(self, "motor_display", None) is None:
+            self.motor_display = MotorCurrentDisplay(self, self.Motorcurrent, getattr(self, "motor_config", {}),
+                                                     self.name.replace("DeputyAux", ""))
+        self.motor_display.add(power_dict)
 
     def _show_battery(self):
         level = self.battery.level

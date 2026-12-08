@@ -28,6 +28,7 @@ sys.path.insert(0, './classes')
 from classes.client_socket import ClientSocket
 from classes.robot_states import RC_GSS_STATES, RC_ST_STATES, state_name
 from classes import battery as battery_mod # Local fix 2026-12-08: deputy battery monitoring
+from classes import motor_current as motor_mod # Local fix 2026-12-08: motor-rail current monitoring
 
 #Load config file
 if len(sys.argv) > 1:
@@ -172,6 +173,11 @@ class FSM:
         # DeputyAux server (created in _add_client). See _process_battery.
         self.battery = {}
         self.last_battery_update = 0.0
+        # Local fix 2026-12-08: motor-rail current monitoring (after Dextra's wheel driver burned),
+        # one MotorCurrentMonitor per robot with an aux server: DA (deputies), CA (Navis ChiefAux).
+        # See _process_motor_current.
+        self.motor = {}
+        self.motor_last_stop = {}
 
     def _add_client(self, name, IP, port, prefix="", n_state_machines = 0, settings=None):
         """Add a new client to the FSM"""
@@ -181,6 +187,11 @@ class FSM:
             # so 10 readings = the median of the last 5 s.
             self.battery[self.clients[name].robot] = battery_mod.BatteryMonitor.from_config(
                 settings or {}, window=10, max_age=30.0)
+        if prefix in ("DA", "CA"):
+            # Local fix 2026-12-08: the same status poll carries Motor_current (mA); 10 readings =
+            # median of the last 5 s, OVER after 2 readings in a row (about 1 s) above the limit.
+            self.motor[self.clients[name].robot] = motor_mod.MotorCurrentMonitor.from_config(
+                settings or {}, window=10, over_count=2, max_age=30.0)
 
     def _process_battery(self, robot, reply):
         """Local fix 2026-12-08. Feed a deputy aux status reply (or None) to that robot's battery
@@ -205,8 +216,60 @@ class FSM:
         if level == battery_mod.CRITICAL:
             self._battery_stop(robot)
 
-    def _battery_stop(self, robot):
-        """Stop everything that may move this robot (local fix 2026-12-08, see _process_battery)."""
+    MOTOR_STOP_REPEAT = 5.0 # s between repeated RC.stop while the motor current stays OVER
+
+    def _process_motor_current(self, robot, reply):
+        """Local fix 2026-12-08. Feed an aux status reply (or None) to that robot's motor-current
+        monitor (classes/motor_current.py) and act:
+          HIGH -> event log (error); start_STprocess / start_CMalign refused while HIGH or OVER.
+                  RC.stop would not help: the drivers hold current at rest, only switching the motor
+                  power off does (the aux boards cannot switch it).
+          OVER -> stop that robot like a CRITICAL battery (its processes and RC.stop), and repeat
+                  RC.stop every MOTOR_STOP_REPEAT s while it stays OVER, so motion commanded from
+                  the GUI is stopped too.
+          OFF  -> event log (info): motor rail not powered."""
+        monitor = self.motor.get(robot)
+        if monitor is None:
+            return
+        level = monitor.add(reply) if reply is not None else monitor.update()
+        if monitor.changed:
+            label = "error" if level in (motor_mod.HIGH, motor_mod.OVER) else "info"
+            self._log_event(self.status_logs["Event"], label, "Motor-Current",
+                            f"{robot}: {monitor.previous_level} -> {level}. {monitor.describe()}")
+            print(f"{robot} motor current: {monitor.describe()}")
+        if level == motor_mod.OVER:
+            now = time.time()
+            if monitor.changed:
+                self.motor_last_stop[robot] = now
+                self._battery_stop(robot, reason="motor current OVER LIMIT", tag="Motor-Current")
+            elif now - self.motor_last_stop.get(robot, 0.0) > self.MOTOR_STOP_REPEAT:
+                self.motor_last_stop[robot] = now
+                rc = self.clients.get(robot + "RobotControl")
+                if rc is not None and rc.socket.connected:
+                    rc.socket.send_command("RC.stop")
+                    self._log_event(self.status_logs["Event"], "error", "Motor-Current",
+                                    f"{robot}: still OVER ({monitor.last:.0f} mA): RC.stop sent again")
+
+    def _motor_blocks(self, robot):
+        """A message if this robot's motor current is HIGH or OVER (then processes are not started)."""
+        monitor = self.motor.get(robot)
+        if monitor is not None and monitor.update() in (motor_mod.HIGH, motor_mod.OVER):
+            return f"Not started: {robot} {monitor.describe()}"
+        return None
+
+    def motor_status(self):
+        """Motor-rail current of each robot (local fix 2026-12-08): level OK / HIGH / OVER / OFF /
+        UNKNOWN, median, last and peak reading (mA), age of the last reading, and the thresholds."""
+        now = time.time()
+        out = {}
+        for robot, monitor in self.motor.items():
+            monitor.update(now)
+            out[robot] = monitor.summary(now)
+        return json.dumps(out)
+
+    def _battery_stop(self, robot, reason="battery CRITICAL", tag="Battery"):
+        """Stop everything that may move this robot (local fix 2026-12-08, see _process_battery;
+        also used for an over-limit motor current, see _process_motor_current)."""
         done = []
         if self.star_tracker_states.get(robot, StarTrackerState.STOP) != StarTrackerState.STOP:
             self.stop_STprocess(robot) # sends RC.stop, RC.set_st 0, PS idle
@@ -221,8 +284,8 @@ class FSM:
             done.append(f"RC.stop sent ({response!r})")
         else:
             done.append("robot controller not connected, RC.stop NOT sent")
-        self._log_event(self.status_logs["Event"], "error", "Battery",
-                        f"{robot}: battery CRITICAL: " + "; ".join(done))
+        self._log_event(self.status_logs["Event"], "error", tag,
+                        f"{robot}: {reason}: " + "; ".join(done))
 
     def _battery_blocks(self, robot):
         """A message if this robot's battery is CRITICAL (then processes are not started), else None."""
@@ -251,6 +314,8 @@ class FSM:
         """Process the status of a client and update the FSM state accordingly"""
         client = self.clients[client_name]
         robot  = client.robot
+        if client.prefix in ("DA", "CA"): # Local fix 2026-12-08: motor-rail current
+            self._process_motor_current(robot, status)
         if client.prefix == "DA": # Local fix 2026-12-08: DA.status carries the power readings
             self._process_battery(robot, status)
             return
@@ -594,9 +659,9 @@ class FSM:
 
     def start_CMalign(self, deputy_name):
         """Start the pupil alignment process of the specified deputy"""
-        blocked = self._battery_blocks(deputy_name) # Local fix 2026-12-08
+        blocked = self._battery_blocks(deputy_name) or self._motor_blocks(deputy_name) # Local fix 2026-12-08
         if blocked:
-            self._log_event(self.status_logs["Event"], "error", "Battery", blocked)
+            self._log_event(self.status_logs["Event"], "error", "Start-Refused", blocked)
             return blocked
         if deputy_name == "Dextra":
             self.dextra_coarse_met_state = CoarseMetState.RESET
@@ -609,9 +674,9 @@ class FSM:
     def start_STprocess(self, robot):
         """Start the ST&PO process on the specified robot. Can be used to exit a STOP state."""
         print("Initiating start_STprocess for robot:", robot)
-        blocked = self._battery_blocks(robot) # Local fix 2026-12-08
+        blocked = self._battery_blocks(robot) or self._motor_blocks(robot) # Local fix 2026-12-08
         if blocked:
-            self._log_event(self.status_logs["Event"], "error", "Battery", blocked)
+            self._log_event(self.status_logs["Event"], "error", "Start-Refused", blocked)
             return blocked
         if robot in ["Navis", "Dextra", "Sinistra"]:
             logfile_path = self.status_logs[robot]
@@ -777,6 +842,8 @@ class FSM:
                 self.last_battery_update = now
                 for battery_robot in self.battery:
                     self._process_battery(battery_robot, None)
+                for motor_robot in self.motor: # Local fix 2026-12-08
+                    self._process_motor_current(motor_robot, None)
             # # Wait until the next clock tick.
             time.sleep(0.01)  # Sleep for a short time to avoid busy waiting
             # time.sleep(max(0, 0.5 - (time.time() - loop_start)))  # Adjust sleep time to maintain a 10Hz loop

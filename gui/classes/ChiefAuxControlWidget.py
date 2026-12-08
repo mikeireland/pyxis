@@ -2,6 +2,7 @@
 from __future__ import print_function, division
 import json
 from RawWidget import RawWidget
+from motor_current_gui import MotorCurrentDisplay # Local fix 2026-12-08: motor-rail current
 
 try:
     from PyQt5.QtWidgets import QPushButton, QHBoxLayout, \
@@ -19,6 +20,8 @@ class ChiefAuxControlWidget(RawWidget):
         super(ChiefAuxControlWidget,self).__init__(config,IP,parent)
 
         self.voltage_limit = config["voltage_limit"]
+        self.motor_config = config # Local fix 2026-12-08: motor-current thresholds
+        self.motor_display = None  # created on the first reading (needs self.Motorcurrent)
 
         content_layout = QHBoxLayout()
         
@@ -334,6 +337,10 @@ class ChiefAuxControlWidget(RawWidget):
             self.PCcurrent.setText("{:.2f} A".format(status_dict["PC_current"]/1000))
             self.Motorvoltage.setText("{:.2f} V".format(status_dict["Motor_voltage"]/1000))
             self.Motorcurrent.setText("{:.2f} A".format(status_dict["Motor_current"]/1000))
+            # Local fix 2026-12-08: motor-rail current level, see classes/motor_current_gui.py.
+            if getattr(self, "motor_display", None) is None:
+                self.motor_display = MotorCurrentDisplay(self, self.Motorcurrent, getattr(self, "motor_config", {}), "Navis")
+            self.motor_display.add(status_dict)
 
             self.Dextra_X_lbl.setText("{:.2f} V, {:.2f} um".format(status_dict["Dextra_X_V"],status_dict["Dextra_X_um"]))
             self.Dextra_Y_lbl.setText("{:.2f} V, {:.2f} um".format(status_dict["Dextra_Y_V"],status_dict["Dextra_Y_um"]))

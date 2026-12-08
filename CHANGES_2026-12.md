@@ -185,6 +185,54 @@ empty. It also stopped reading for good if the GUI was opened before the deputy 
 - *Offline tests* (fake servers): `local_changes/tests/test_battery.py` (38 checks) and
   `test_battery_guard.py`. **Not yet installed** on Navis or on the deputies.
 
+## 7b. Motor-rail current monitoring (8 December)
+
+On 8 December a wheel stepper driver on Dextra's motor board burned out. Once its motor cable was
+connected, Dextra's motor rail drew 1.76 A at rest, against 0.85 A on Sinistra. About 17 minutes later,
+4 s after a small translation had stopped, the reading reached 4095 mA (the sensor's full scale). Up to
+then nothing had looked at the motor current.
+
+What software can and cannot do:
+- The robot firmware drives only STEP and DIR. The drivers therefore always hold current, and their
+  current limit is set by the Vref trimmer on each carrier.
+- The aux boards can measure the motor rail but cannot switch it.
+- So this monitor can stop motion (`RC.stop`) and warn people, but it cannot reduce the holding
+  current. If the current is too high at rest, someone has to switch the motor power off.
+
+The changes:
+- **Shared logic** is in `gui/classes/motor_current.py`. It reads `Motor_current` from the replies
+  the FSM and the GUI already ask for (`DA.reqpower`, `CA.status`), so no extra requests are sent.
+  The levels are:
+  - OK: the median of recent readings is at or below `high`.
+  - HIGH: the median is above `motor_current_high`.
+  - OVER: two readings in a row are above `motor_current_over`, or one reading is at full scale. It
+    stays OVER until the median is back below `high`.
+  - OFF: the reading is below 100 mA, meaning the motor rail is not powered.
+  - UNKNOWN: there is no recent reading.
+
+  The new keys in `port_setup.toml` are `motor_current_normal`, `motor_current_high` and
+  `motor_current_over`:
+
+  | Robot | normal | high | over | Note |
+  |---|---|---|---|---|
+  | Navis | 2900 | 3500 | 4000 | measured at rest; the current while moving has not been measured |
+  | Deputies | 850 | 1150 | 1500 | Sinistra measured 0.85 A at rest and 0.89 A while moving |
+
+- **FSM.**
+  - HIGH is logged as an error, and `start_STprocess` and `start_CMalign` are refused.
+  - OVER stops that robot like a CRITICAL battery: its processes are stopped and it is sent `RC.stop`.
+    `RC.stop` is then repeated every 5 s while the level stays OVER, so that motion commanded from
+    the GUI is stopped too.
+  - OFF is logged as info.
+  - The new command `motor_status` returns the level, the median, last and peak readings, and the
+    thresholds.
+- **GUI aux tabs (deputies and Navis ChiefAux).** The colour of the motor-current label shows the
+  level: yellow for OK, orange for HIGH, red for OVER and grey for OFF. Level changes are written to
+  the message box. HIGH beeps once a minute. OVER beeps on every check and opens one non-blocking
+  warning window.
+- *Offline tests* (fake servers): `local_changes/tests/test_motor_current.py` (47 checks). The earlier
+  GUI, battery and FSM tests still pass.
+
 ## 8. Still open / not verified
 
 - Nothing in the robot controller changes has been run with the robot actually moving: translation,

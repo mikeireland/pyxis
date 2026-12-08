@@ -30,6 +30,11 @@
     description = "Navis power system + actuator controls"
     module_type = "ChiefAuxControlWidget" # What GUI class?
     voltage_limit = 10 # What is the minimum voltage allowed?
+    # Motor-rail current (mA), see gui/classes/motor_current.py (2026-12-08). Navis reads about 2.9 A at rest
+    # (2026-12-08, all day; why so much more than the deputies is not known). Current while moving not yet measured.
+    motor_current_normal = 2900
+    motor_current_high = 3500   # GUI and state machine warn; state machine refuses to start processes
+    motor_current_over = 4000   # state machine stops this robot (RC.stop); 4095 = sensor full scale
     n_state_machines = 0
    
         [Navis.ChiefAux.PiezoSteps] # Size of the voltage steps when pressing the GUI buttons
@@ -175,6 +180,11 @@
     voltage_warn = 12.5     # GUI beeps, state machine logs: swap the battery soon (battery about 12.9 V)
     voltage_critical = 12.0 # GUI pops up a warning, state machine stops this robot (battery about 12.4 V)
     battery_offset = 0.36   # battery terminals read this much higher than the aux board (multimeter, 2026-12-08)
+    # Motor-rail current (mA), see gui/classes/motor_current.py. Normal is Sinistra's (0.85 A at rest and while moving,
+    # 2026-12-08); Dextra read 1.76 A at rest before its wheel driver burned. Re-check after the repair.
+    motor_current_normal = 850
+    motor_current_high = 1150   # GUI and state machine warn; state machine refuses to start processes
+    motor_current_over = 1500   # state machine stops this robot (RC.stop)
     n_state_machines = 0
 
     [Dextra.StarTracker]
@@ -235,6 +245,9 @@
     voltage_warn = 12.5
     voltage_critical = 12.0
     battery_offset = 0.37   # multimeter 13.12 V vs aux board 12.75 V, 2026-12-08
+    motor_current_normal = 850  # mA, measured 2026-12-08 (0.85 A at rest, 0.89 A while moving)
+    motor_current_high = 1150
+    motor_current_over = 1500
     n_state_machines = 0
     
     [Sinistra.StarTracker]
