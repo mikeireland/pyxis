@@ -481,6 +481,12 @@ class Controller {
       SetDefaultSchedule();
     }
 
+    // Local fix 2026-12-08 (evening): hardware set-up that must not run during static
+    // initialisation (see AccelerometerReader::Begin). Call from setup() before the timer starts.
+    void Begin() {
+      accelerometer_reader.Begin();
+    }
+
     
   
     //This is the main operation. 
@@ -687,6 +693,7 @@ void setup() {
   //controller.motor_driver.SetRawVelocity(3,200);
   //controller.motor_driver.SetRawVelocity(6,-10000);
 
+  controller.Begin(); // Local fix 2026-12-08 (evening): accelerometer/SPI set-up, before the timer
   timer.begin(SchedulerWrapper, 20);
 }
 

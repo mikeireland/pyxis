@@ -103,7 +103,14 @@ class AccelerometerReader {
 
 
   public:
-    AccelerometerReader() {
+    // Local fix 2026-12-08 (evening): the SPI set-up used to run in this constructor, i.e. during
+    // static initialisation, before the SPI object itself is initialised (SPI.cpp's constructor
+    // runs after this sketch's with Teensyduino 1.58 / GCC 11), so the Teensy hard-faulted at
+    // boot and rebooted every 8 s. It now runs in Begin(), called from setup(). Same steps,
+    // same order.
+    AccelerometerReader() {}
+
+    void Begin() {
       SPI.beginTransaction(SPISettings(SPI_max_rate_, MSBFIRST, SPI_MODE0));
       SPI.begin();
       
