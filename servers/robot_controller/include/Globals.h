@@ -39,6 +39,10 @@ struct Status {
     GssState loop_status = GssState::ROBOT_IDLE; // RC GSS
     int loop_counter = 0;
     StState st_status = StState::ST_IDLE; // RC ST
+    // Local fix 2026-12-08 (evening): goniometer limit inputs as read by the Teensy.
+    // -1: the firmware does not report them (version < 3); -2: no reading yet;
+    // 0-3: bit 0 = pin 15 high, bit 1 = pin 17 high. Read only: nothing acts on it.
+    int gonio_limits = -1;
 };
 
 // The header for robotThread.cpp, which contains the main robot loop

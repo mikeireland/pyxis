@@ -466,7 +466,8 @@ namespace nlohmann {
             {"gss_state", to_string(L.loop_status)},          // RC GSS name
             {"loop_counter", L.loop_counter},
             {"st_status", static_cast<int>(L.st_status)},     // RC ST number
-            {"st_state", to_string(L.st_status)}              // RC ST name
+            {"st_state", to_string(L.st_status)},             // RC ST name
+            {"gonio_limits", L.gonio_limits}                  // Local fix 2026-12-08
             };
         }
 
@@ -477,6 +478,7 @@ namespace nlohmann {
             L.loop_status = static_cast<GssState>(j.at("loop_status").get<int>());
             j.at("loop_counter").get_to(L.loop_counter);
             L.st_status = static_cast<StState>(j.at("st_status").get<int>());
+            if (j.contains("gonio_limits")) j.at("gonio_limits").get_to(L.gonio_limits);
         }
     };
 

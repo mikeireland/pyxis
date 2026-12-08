@@ -17,9 +17,12 @@ class MotorDriver {
       39,40,41 //Linear actuators 0,1,2
     };
 
+    // Local fix 2026-12-08 (evening): the missing ';' here stopped this file compiling.
+    // Which pin is the positive and which the negative limit is not verified; the
+    // wiring (yellow wire to pin 15, white to pin 17) was read from photos only.
     const int glim_pins[2] = {
       15,17 // Positive and negative goniometer limit.
-    }
+    };
 
     // Time (microseconds) of last update
     unsigned int last_step_micros_[7] = {0};
@@ -37,6 +40,19 @@ class MotorDriver {
       for (int i = 0; i < 3; ++i) {
         pinMode(lim_pins_[i],INPUT_PULLUP);
       }
+      // Local fix 2026-12-08 (evening): goniometer limit inputs, read only (no motion
+      // is stopped by them yet; see ReadGoniometerLimits).
+      for (int i = 0; i < 2; ++i) {
+        pinMode(glim_pins[i],INPUT_PULLUP);
+      }
+    }
+
+    // Raw levels of the goniometer limit inputs: bit 0 = pin 15, bit 1 = pin 17.
+    byte ReadGoniometerLimits(){
+      byte b = 0;
+      if (digitalRead(glim_pins[0])) b |= 0x01;
+      if (digitalRead(glim_pins[1])) b |= 0x02;
+      return b;
     }
     
     short int motor_vels_[7] = {0};
@@ -115,7 +131,12 @@ class MotorDriver {
       for(int i = 0; i < 3; ++i){
         if(digitalRead(lim_pins_[i]) && (motor_vels_[3 + i] > 0)){ //A positive actuator velocity is a lowering of the robot
           motor_vels_[3 + i] = 0;
+#ifdef PYXIS_ZERO_ACTUATOR_STEPS_AT_LIMIT
+          // Added 2026-02 and never flashed (the file did not compile). Kept off by
+          // default so this build only differs from the running firmware by the
+          // read-only goniometer limit report.
           step_count_[3 + i] = 0;
+#endif
         }
       }
     }

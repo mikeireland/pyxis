@@ -13,6 +13,19 @@ except:
     raise UserWarning
 
 
+
+# Local fix 2026-12-08 (evening): text for RC.status "gonio_limits" (see Globals.h).
+def gonio_limits_text(v):
+    if v is None or v == -1:
+        return "limits: n/a"
+    if v == -2:
+        return "limits: ?"
+    try:
+        v = int(v)
+    except (TypeError, ValueError):
+        return "limits: ?"
+    return "limits: 15={} 17={}".format(v & 1, (v >> 1) & 1)
+
 class RobotControlWidget(RawWidget):
     def __init__(self, config, IP='127.0.0.1', parent=None):
 
@@ -295,6 +308,12 @@ class RobotControlWidget(RawWidget):
         hbox.addSpacing(5)
         elmove_label = QLabel("deg from vertical", self)
         hbox.addWidget(elmove_label)
+        # Local fix 2026-12-08 (evening): raw levels of the goniometer limit-switch inputs
+        # (Teensy pins 15/17), read only. "n/a" = the Teensy firmware does not report them.
+        self.gonio_limits_label = QLabel("limits: n/a", self)
+        self.gonio_limits_label.setToolTip("Goniometer limit-switch inputs as read by the Teensy "
+                                           "(1 = high). Which level means 'pressed' is not known yet.")
+        hbox.addWidget(self.gonio_limits_label)
         hbox.addStretch()
         config_grid.addLayout(hbox,3,1)
 
@@ -469,6 +488,7 @@ class RobotControlWidget(RawWidget):
                 self.rollinfo.setText("{:.2f} ".format(float(current_roll)))
                 self.robot_status.setText(current_loop_status)
                 self.st_status.setText(current_st_status)
+                self.gonio_limits_label.setText(gonio_limits_text(recv.get("gonio_limits")))
 
                 if current_loop_status != "ROBOT_DISCONNECT":
                     self.update_movement()

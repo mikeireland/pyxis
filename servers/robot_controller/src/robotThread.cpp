@@ -67,6 +67,14 @@ void UpdateStepCounts(){
 		const unsigned char* b = teensy_port->step_count_in_[k];
 		g_status.delta_motors[k] = BytesToInt(b[0], b[1], b[2], b[3]);
 	}
+	// Local fix 2026-12-08 (evening): goniometer limit inputs (firmware >= 3 only).
+	if (teensy_port->device_firmware_v_ < 3) {
+		g_status.gonio_limits = -1;
+	} else if (teensy_port->gonio_limit_in_[0] & 0x80) {
+		g_status.gonio_limits = teensy_port->gonio_limit_in_[0] & 0x03;
+	} else {
+		g_status.gonio_limits = -2;
+	}
 }
 
 // Check the three accelerometer readings and drop out anyone that is too different from the others
@@ -145,6 +153,11 @@ void RequestAccelerations() {
 void RequestStepCounts() {
 	for (int k = 0; k < Comms::kNumStepCounters; ++k) {
 		teensy_port->Request(Comms::kStepWr[k]);
+	}
+	// Local fix 2026-12-08 (evening): older firmware would answer UnrecVal, so only ask
+	// firmware that knows the command.
+	if (teensy_port->device_firmware_v_ >= 3) {
+		teensy_port->Request(GLimWr);
 	}
 }
 

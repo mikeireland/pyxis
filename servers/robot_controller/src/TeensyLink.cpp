@@ -148,6 +148,7 @@ void TeensyLink::BuildIncomingTable() {
         incoming_fields_[n++] = {raw_actuator[k], actuator_velocity_in_[k], 2, -1};
     }
     incoming_fields_[n++] = {Raw6Wr, goniometer_velocity_in_, 2, -1};
+    incoming_fields_[n++] = {GLimWr, gonio_limit_in_, 1, -1}; // Local fix 2026-12-08
 }
 
 const TeensyLink::IncomingField* TeensyLink::FindIncoming(unsigned char code) const {

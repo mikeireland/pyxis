@@ -11,7 +11,7 @@
 //This integer notes that the device is the motion control teensy and the second value 
 //is the firmware version for motion control
 unsigned short int DeviceID  = 128;
-unsigned short int FirmwareV = 2;
+unsigned short int FirmwareV = 3; // 3: adds GLimWr (Local fix 2026-12-08)
 
 unsigned int scheduler_time_longest = 0;
 
@@ -271,6 +271,14 @@ class Controller {
               ReportError(SchedFull);
               break;
             }
+
+          case GLimWr: //Local fix 2026-12-08: report the goniometer limit inputs
+            if(ScheduleToNextFree(GLimWr) == 0){ 
+              break;
+            } else {
+              ReportError(SchedFull);
+              break;
+            }
           
           case EMPTY:
             break;
@@ -448,6 +456,18 @@ class Controller {
       port.first_empty_ = temp_+3;
     }
 
+    //Local fix 2026-12-08: write the goniometer limit input levels into the message buffer.
+    void WriteGoniometerLimits() {
+      temp_ = port.first_empty_;
+      if(temp_ + 2 > 125){
+        port.WriteMessage();
+      }
+      temp_ = port.first_empty_;
+      port.write_buffer_[temp_] = GLimWr;
+      port.write_buffer_[temp_+1] = 0x80 | motor_driver.ReadGoniometerLimits();
+      port.first_empty_ = temp_+2;
+    }
+
     //Subroutine to write an error message back to the host.
     void ReportError(byte error_code){
       temp_ = port.first_empty_;
@@ -621,6 +641,10 @@ class Controller {
         break;
       case ID:
         WriteID();
+        sched_[sched_state_] = EMPTY;
+        break;
+      case GLimWr:
+        WriteGoniometerLimits();
         sched_[sched_state_] = EMPTY;
         break;
         

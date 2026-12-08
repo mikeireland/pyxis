@@ -73,6 +73,8 @@ namespace Comms
             AccelBytes accelerometer_in_[kNumAccelerometers];       // Acc0Wr-Acc5Wr
             unsigned char runtime_in_[4];                           // RUNTIME
             unsigned char step_count_in_[kNumStepCounters][4] = {}; // Step0Wr-Step6Wr
+            // GLimWr (firmware >= 3): 0 until a reply arrives, then 0x80 | raw bits.
+            unsigned char gonio_limit_in_[1] = {0};
 
             // The device being talked to, from its ID reply. 0 until one arrives
             // (the robot's Teensy is 128).
@@ -90,7 +92,7 @@ namespace Comms
                 int accelerometer; // Accelerometer index, or -1
             };
             static constexpr int kNumIncomingFields =
-                1 + kNumStepCounters + kNumAccelerometers + kNumMotors + kNumActuators + 1;
+                1 + kNumStepCounters + kNumAccelerometers + kNumMotors + kNumActuators + 1 + 1;
             IncomingField incoming_fields_[kNumIncomingFields];
             void BuildIncomingTable();
             const IncomingField* FindIncoming(unsigned char code) const;

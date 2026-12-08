@@ -9,6 +9,12 @@
 #define ResetSteps 0x03 //Requests that the step counts be reset
 #define ID 0x04
 
+// Local fix 2026-12-08 (evening): read-only report of the goniometer limit-switch
+// inputs (Teensy pins 15 and 17). Reply: GLimWr, then one byte:
+// bit 0 = level of pin 15, bit 1 = level of pin 17 (1 = high), bit 7 always 1.
+// Firmware version 3 and later. The PC only sends it to firmware >= 3.
+#define GLimWr 0x05
+
 //Update the raw motor velocities (for closing the levelling servo loop rigorously)
 #define SetRaw0 0x10 //Motor 0
 #define SetRaw1 0x11 //Motor 1
