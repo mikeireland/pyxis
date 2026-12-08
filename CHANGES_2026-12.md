@@ -111,13 +111,22 @@ This is the code that drives the motors. Read this section before the next motio
   plus 10 s is stopped. *Shadow.*
 - `RC.set_el_90` always uses a blind slew back to 0 steps and then goes idle. Before, with a non-zero
   elevation gain, it could drive the goniometer to its end stop. *Shadow.*
-- **Azimuth blind slew direction (8 Dec).** The blind slew turned in azimuth the opposite way to the
-  closed loop with positive gains. The team's on-sky notes from August 2025 and October 2026 both
-  report the blind slew going the wrong way, and the code for these signs had not changed in between.
-  So the azimuth blind slew is reversed to agree with the closed loop. Elevation is unchanged. *Shadow
-  only.* In the shadow tests the blind slew and the closed loop now move the yaw step count the same
-  way; in the old build they were opposite. **Not yet tried on a real robot.** See the checklist at the
-  end.
+- **Azimuth blind slew direction (8 Dec): changed in the morning, then undone in the afternoon.**
+  - *Morning:* the azimuth blind slew was reversed (commit `b6d7c38`) so that it would agree with the
+    closed loop with positive gains. This was based on on-sky notes that report the robot turning the
+    wrong way.
+  - *Afternoon:* the convention was measured on the real robots.
+    - **`RC.translate` with yaw < 0 turns the robot clockwise seen from above**, so its azimuth
+      increases. Someone watched Sinistra from above while it turned. Navis's coarse-metrology camera
+      and Sinistra's LEDs seen from Navis agree.
+    - The plate solver sends `g_az` = target azimuth − current azimuth, with azimuth measured north
+      through east. A positive `g_az` therefore needs yaw < 0, which is what the **original** code did.
+  - So the morning change was wrong, and it is reverted.
+  - The earlier notes are better explained in other ways. The August 2025 "350° instead of 10°" was
+    the long way round, which the ±180° wrap (August 2025) fixed. The October 2026 note does not say
+    whether it was the blind slew or the closed loop.
+  - **The closed loop (`g_ygain*g_az`) needs a negative yaw gain.**
+  - Elevation direction has not been checked against the sky.
 
 ## 5. State machine (`gui/fsm.py`)
 
@@ -238,8 +247,8 @@ The changes:
 - Nothing in the robot controller changes has been run with the robot actually moving: translation,
   blind slew and closed loop on a real robot are still to do.
 - Which sign of the tracking gains (`RC.set_gains`) worked in earlier on-sky tracking is not recorded
-  anywhere we could find. With the azimuth fix, positive gains should turn the same way as the blind
-  slew.
+  anywhere we could find. From the yaw convention measured on 8 December, the azimuth (yaw) gain must be
+  negative. The elevation gain sign is not yet checked.
 - The Teensy firmware has no "stop if no command arrives" timeout and no elevation limit.
 - The deputies need `git pull`, a rebuild, and restarted servers before they get any of this.
 - CENTROIDING (fine-star-tracker centroid tracking) is still not reachable from the FSM.
