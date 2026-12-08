@@ -242,14 +242,45 @@ The changes:
 - *Offline tests* (fake servers): `local_changes/tests/test_motor_current.py` (47 checks). The earlier
   GUI, battery and FSM tests still pass.
 
+## 7c. Goniometer limit switches: read-only report; firmware boot fix (8 December, evening)
+
+- **Firmware (`robot/firmware`), version 3.** The board wiring shows two extra wires on Teensy pins 15
+  and 17, which the February 2026 source already named as the goniometer limits (`glim_pins`, never
+  used, and missing a `;`, so that source did not compile). The pins are now inputs with pull-ups, and
+  a new command `GLimWr` (0x05) returns one byte, `0x80 | levels` (bit 0 = pin 15, bit 1 = pin 17,
+  1 = high). **Nothing acts on them yet**: no motion is stopped by a switch. The February
+  "zero the actuator step count at a limit" line is kept behind `PYXIS_ZERO_ACTUATOR_STEPS_AT_LIMIT`
+  (off), so apart from the report this firmware does the same as the 2025-07-27 source.
+- **Firmware boot fix.** The accelerometer SPI set-up ran in a constructor of a global object. Built
+  with Teensyduino 1.58 (GCC 11), the `SPI` object is initialised *after* that constructor, so the
+  Teensy hard-faulted at boot and rebooted every 8 s. The 2025-07-27 source has the same problem with
+  this toolchain; the firmware that was on the robots must have been built with an older one. The same
+  steps now run in `Controller::Begin()` from `setup()`. **Anyone rebuilding the robot firmware with a
+  current Teensyduino needs this fix.**
+- **`robot_driver`.** Sends `GLimWr` only to firmware version 3 or later (older firmware would answer
+  "unrecognised command"). `RC.status` has a new field `gonio_limits`: -1 not supported, -2 no reading
+  yet, 0-3 the pin levels.
+- **GUI robot tab.** Shows `limits: 15=… 17=…` next to the goniometer row (`n/a` for old firmware).
+- *Shadow*: new `robot_driver` with fake firmware 2 and 3, and the installed `robot_driver` with fake
+  firmware 3, all work; the old one simply never asks.
+- *Hardware (Sinistra only)*: firmware 3 flashed into the robot Teensy (ID 128) with
+  `teensy_loader_cli`; it answers ID 128 / version 3, the tilt readings match those before the flash,
+  and no reboots. The new `robot_driver` is installed there and the GUI shows the pin levels. Jogging
+  the goniometer slowly: **pin 15 goes low (pressed) at one end**, at the same place within about 1
+  degree on two runs. **Pin 17 never changed**, even about 95 degrees from the pin-15 switch; not
+  known whether that switch is wired. Navis and Dextra still run their old firmware. Flashing resets
+  the Teensy step counts to zero.
+- Sinistra's goniometer stage was found to have a damaged bearing at the end of these tests.
+
 ## 8. Still open / not verified
 
-- Nothing in the robot controller changes has been run with the robot actually moving: translation,
-  blind slew and closed loop on a real robot are still to do.
+- Translation, levelling and +-1 degree blind slews were run on Navis and Sinistra on 8 December
+  (afternoon). The closed loop on a real robot is still to do.
 - Which sign of the tracking gains (`RC.set_gains`) worked in earlier on-sky tracking is not recorded
   anywhere we could find. From the yaw convention measured on 8 December, the azimuth (yaw) gain must be
   negative. The elevation gain sign is not yet checked.
-- The Teensy firmware has no "stop if no command arrives" timeout and no elevation limit.
+- The Teensy firmware has no "stop if no command arrives" timeout, and the goniometer limit switches
+  are only reported, not acted on (see 7c). The pin-17 switch is not verified.
 - The deputies need `git pull`, a rebuild, and restarted servers before they get any of this.
 - CENTROIDING (fine-star-tracker centroid tracking) is still not reachable from the FSM.
 
