@@ -290,6 +290,15 @@ class PyxisGui(QTabWidget):
                 IP = self.IPs[tab]
 
                 class_name = sub_config.get("module_type")
+                if class_name == "TargetWidget":
+                    # Local fix 2026-12-09 (evening): the Target tab's star picker needs every robot's
+                    # plate solver and star tracker camera (Navis first)
+                    sub_config["star_trackers"] = collections.OrderedDict(
+                        (robot, {"ps": (self.IPs[robot], self.port(config[robot]["PlateSolver"]["port"])),
+                                 "cam": (self.IPs[robot], self.port(config[robot]["StarTracker"]["port"]),
+                                         config[robot]["StarTracker"]["prefix"])})
+                        for robot in ["Navis", "Sinistra", "Dextra"]
+                        if "PlateSolver" in config[robot] and "StarTracker" in config[robot])
                 if class_name:
                     widget_module = class_for_name(class_name, class_name)
                     self.sub_tab_widgets[tab][name] = widget_module(sub_config, IP)
@@ -574,6 +583,10 @@ class PyxisMainWindow(QWidget):
                     feed_window = getattr(widget, "feed_window", None)
                     if feed_window is not None:
                         feed_window.close()
+                    picker_window = getattr(widget, "picker_window", None) # Local fix 2026-12-09 (evening)
+                    if picker_window is not None:
+                        picker_window.timer.stop()
+                        picker_window.close()
         event.accept()
         QApplication.quit()
 

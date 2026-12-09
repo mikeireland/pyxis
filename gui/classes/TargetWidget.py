@@ -28,6 +28,14 @@ class TargetWidget(RawWidget):
         hbox.addWidget(lbl)
         hbox.addWidget(self.SIMBAD_line_edit)
         hbox.addWidget(self.SIMBAD_submit_button)
+        # Local fix 2026-12-09 (evening): pick the target from a star tracker image (StarPicker.py).
+        # gui_main.py passes the plate solver and star tracker addresses as config["star_trackers"].
+        self.star_trackers = config.get("star_trackers", {})
+        self.picker_window = None
+        self.picker_button = QPushButton("Pick from star tracker image...", self)
+        self.picker_button.clicked.connect(self.open_star_picker)
+        self.picker_button.setEnabled(bool(self.star_trackers))
+        hbox.addWidget(self.picker_button)
         self.full_window.addLayout(hbox)
 
         self.full_window.addSpacing(30)
@@ -190,6 +198,14 @@ class TargetWidget(RawWidget):
             self.response_label.append("Could not read RA/DEC from the SIMBAD reply (%s). Columns: %s"
                                        % (error, ", ".join(table.colnames)))
             return
+        self.show_new_target(target_name, ra, dec)
+        return
+
+    def show_new_target(self, target_name, ra, dec):
+        """Fill the "New target" line and its Alt/Az and rates (now). ra, dec: strings or numbers."""
+        # Local fix 2026-12-09 (evening): split out of send_to_SIMBAD, also used by the star picker
+        ra = '{0:.4f}'.format(float(ra))
+        dec = '{0:.4f}'.format(float(dec))
         ra_str = "RA = "+ra
         dec_str = "DEC = "+dec
         name = "Target = "+target_name#.split("*")[1]
@@ -212,16 +228,48 @@ class TargetWidget(RawWidget):
 
     """ Function to send the coordinates of the target to the server """
     def set_target_func(self):
+        # Local fix 2026-12-09 (evening): returns True if the coordinates were sent (Qt ignores it)
         #Edited by Qianhui: check the coordinates > +45deg before sending to the server
         if float(self.ALT.text().split('=')[1]) > 45.0:
             self.send_to_server("TS.setCoordinates %s,%s"%(str(float(self.new_RA.text().split('=')[1])),str(float(self.new_DEC.text().split('=')[1]))))
-            self.send_to_server('TS.setTargetName "%s"'%self.new_Target_Name.text().split('=')[1])
+            self.send_to_server('TS.setTargetName "%s"'%self.new_Target_Name.text().split('=')[1].strip().replace('"', ''))
             self.current_Target_Name.setText(str(self.new_Target_Name.text()))
             self.current_RA.setText(str(self.new_RA.text()))
             self.current_DEC.setText(str(self.new_DEC.text()))
+            return True
         else:
             self.response_label.append("Target must be +45 degrees above the horizon. Please observe a different target.")
-        
+            return False
+
+    def pick_target(self, name, ra, dec):
+        """
+        Local fix 2026-12-09 (evening): used by the star picker. Shows the star as the new target and
+        sets it with Set Target (same 45 degree check), then reads the target server back.
+        Returns (ok, message).
+        """
+        self.show_new_target(name, ra, dec)
+        alt = float(self.ALT.text().split('=')[1])
+        if not self.set_target_func():
+            return False, ("Not set: the star is at altitude %.1f deg now, and Set Target only accepts "
+                           "targets above 45 deg." % alt)
+        try:
+            back = json.loads(self.socket.send_command("TS.getCoordinates"))
+            ok = abs(float(back["RA"]) - float(ra)) < 1e-3 and abs(float(back["DEC"]) - float(dec)) < 1e-3
+        except Exception as error:
+            return False, "Sent, but could not read the target back from the target server (%s)." % error
+        if not ok:
+            return False, "Sent, but the target server now has RA %s, DEC %s." % (back.get("RA"), back.get("DEC"))
+        return True, "Target set: %s, RA %.4f, Dec %.4f (altitude %.1f deg now)." % (name, float(ra), float(dec), alt)
+
+    def open_star_picker(self):
+        """Local fix 2026-12-09 (evening): the star picker window (one, reused)."""
+        from StarPicker import StarPickerWindow
+        if self.picker_window is None:
+            self.picker_window = StarPickerWindow(self.star_trackers, target_widget=self)
+        self.picker_window.show()
+        self.picker_window.raise_()
+        self.picker_window.activateWindow()
+
 
 
     """ Function to change the current baseline"""

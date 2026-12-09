@@ -90,15 +90,44 @@ def wait_until_written(path, settle=0.25, limit=5.0):
         time.sleep(settle)
 
 
-def solve(path, config, n_stars, out_dir):
+def thumbnail(path, max_w=800):
+    """
+    A small 8-bit picture of the image, for the GUI's star picker (2026-12-09 evening).
+    The image is binned by a whole number (block mean) to at most max_w pixels wide, the same
+    row medians as in solve() are removed, and it is stretched (median .. 99.95 %, square root).
+    Pixel (i, j) of the picture covers full-image pixels [i*binning, (i+1)*binning).
+    Rows are in the order of the FITS array (row 0 first), as the stars' x/y are.
+    """
+    import base64
+    from astropy.io import fits
+    img = fits.getdata(path)[0].astype(np.float32)
+    full_h, full_w = img.shape
+    f = max(1, int(np.ceil(full_w / float(max_w))))
+    h, w = full_h // f, full_w // f
+    small = img[:h * f, :w * f].reshape(h, f, w, f).mean(axis=(1, 3))
+    small -= np.median(small, axis=1, keepdims=True)
+    lo = float(np.percentile(small, 50.0))
+    hi = float(np.percentile(small, 99.95))
+    if not hi > lo:
+        hi = lo + 1.0
+    x = np.sqrt(np.clip((small - lo) / (hi - lo), 0.0, 1.0))
+    u8 = np.ascontiguousarray((x * 255.0).astype(np.uint8))
+    return {"w": int(w), "h": int(h), "binning": int(f), "full_w": int(full_w), "full_h": int(full_h),
+            "data": base64.b64encode(u8.tobytes()).decode("ascii")}
+
+
+def solve(path, config, n_stars, out_dir, write_axy=None):
     import sep
     from astropy.io import fits
     import conversion
-    import run_plate_solver as rps  # only its writeANxy(); the server part is under __main__
+    if write_axy is None:
+        import run_plate_solver as rps  # only its writeANxy(); the server part is under __main__
+        write_axy = rps.writeANxy
 
     t_start = time.time()
     t_image = os.path.getmtime(path)
-    result = {"solved": False, "image": path, "image_time": t_image}
+    result = {"solved": False, "image": path, "image_time": t_image,
+              "ref_pix": [float(config["Astrometry"]["ref_pix_x"]), float(config["Astrometry"]["ref_pix_y"])]}
 
     # Same preparation as run_image() in run_plate_solver.py
     img = fits.getdata(path)[0].astype(np.float32)
@@ -121,7 +150,7 @@ def solve(path, config, n_stars, out_dir):
     os.makedirs(out_dir, exist_ok=True)
     prefix = os.path.join(out_dir, "solve_now_%d" % os.getpid())
     ref = (config["Astrometry"]["ref_pix_x"], config["Astrometry"]["ref_pix_y"])
-    rps.writeANxy(prefix, src["x"], src["y"], dim=img.T.shape,
+    write_axy(prefix, src["x"], src["y"], dim=img.T.shape,
                   depth=config["Astrometry"]["depth"],
                   scale_bounds=(config["Astrometry"]["FOV_min"], config["Astrometry"]["FOV_max"]),
                   ref_pix=ref, est_pos_flag=0)
@@ -132,6 +161,14 @@ def solve(path, config, n_stars, out_dir):
            stdout=sp.DEVNULL, stderr=sp.DEVNULL)
     if not os.path.exists(wcs_file):
         result["reason"] = "astrometry.net found no match for these %d sources" % len(src)
+        # pixel positions only, so that the GUI can still mark what was found
+        result["stars"] = [{"x": round(float(r["x"]), 1), "y": round(float(r["y"]), 1),
+                            "flux": float(r["flux"]), "peak": float(r["peak"])}
+                           for r in src[:max(0, n_stars)]]
+        try:
+            os.remove(prefix + ".axy")
+        except OSError:
+            pass
         return result
 
     info = {}

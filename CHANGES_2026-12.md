@@ -433,6 +433,40 @@ degrees; the new one stays in ROBOT_TRACK, finishes the slew to SLEW_CLOSE with 
 degrees of yaw while moving sideways, adds the vertical velocity on top of the levelling, and
 stops the sideways motion on a zero command. State machine: offline test. Not yet on hardware.
 
+## 7h. Pick the target from a star tracker image, in the GUI (9 December, evening)
+
+Until now the GUI could only set a target by name (SIMBAD), and a star seen in the star tracker
+could only be chosen with the command-line helper `tools/night/pyxis_night.py where`.
+
+- Plate solver (`run_plate_solver.py`): three new commands. `PS.solve_now [max_wait, n_stars]`
+  starts one solve of the camera's latest image in a background thread and answers at once (the
+  command server answers one command at a time, and a solve takes seconds; done inside the
+  command, `PS.status` would time out in the state machine). `PS.solve_result` gives the pointing
+  of the reference pixel, the brightest stars with their sky positions and the offsets the robot
+  would turn by if that star were the target, or the reason it could not solve. `PS.solve_image`
+  gives a small 8-bit picture of the image (binned to at most 800 pixels wide). Nothing is sent to
+  the robot or the target server, and the plate solver's tracking state is not changed.
+  The solving code is the one in `solve_now.py` (new: `thumbnail()`, and an unsolved result still
+  lists the pixel positions of what was found).
+- GUI: the Target tab has a button "Pick from star tracker image...". It opens a window
+  (`gui/classes/StarPicker.py`): choose the robot, press "Solve latest image"; the picture is shown
+  with the reference pixel (row 0, "current pointing") and the brightest stars numbered; the table
+  gives each star's azimuth and altitude offsets and whether the robot would go straight to the
+  closed loop (both within 0.5 degrees) or blind slew first. Click a star on the picture or in the
+  table, optionally look up names in SIMBAD, and press "Set as target": this goes through the
+  Target tab's own Set Target (same 45 degree check) and reads the target server back.
+- If the camera is not saving images, the window asks before doing anything, then sends
+  `FST.switchPlateSolve` (Navis) or `CST.stop` + `CST.start 1,0` (deputies). If the camera is not
+  connected, the plate solver does not answer, or it is an older version without `PS.solve_now`,
+  a window says so and nothing is sent.
+- Tested: offline (fake servers, 27 checks: solving, picture, clicking stars, setting the target,
+  the 45 degree refusal, camera not saving / not connected, old or silent plate solver, unsolved
+  image); and against a second plate solver with the new code on Navis on a test port, with a fake
+  camera serving stored star images of 8 October: `test_0250` solved in 0.3-0.6 s to RA 330.64628,
+  Dec -47.26171 (as before), the brightest star came out at the same sky position in two images
+  taken 3 minutes apart (within 4 arcsec), and `PS.status` kept answering within 0.06 s during the
+  solve. Not yet with the real cameras or a real sky.
+
 ## 8. Still open / not verified
 
 - Translation, levelling and +-1 degree blind slews were run on Navis and Sinistra on 8 December

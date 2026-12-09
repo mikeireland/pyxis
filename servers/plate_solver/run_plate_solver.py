@@ -328,6 +328,71 @@ def simulate():
     return "Plate solver angle simulation started."
         
 
+# Local fix 2026-12-09 (evening): "solve the latest image now", for the GUI's star picker.
+# PS.solve_now starts ONE solve of the camera's latest image in a background thread and answers
+# at once (the commander answers commands in a single thread, and a solve takes seconds: doing it
+# inside the command would make PS.status time out in the state machine). PS.solve_result gives
+# the outcome, PS.solve_image a small picture of the image. Nothing is sent to the robot or the
+# target server and the plate solver's own state is not changed; it works whether or not the
+# tracking loop is running.
+import threading
+solve_now_lock = threading.Lock()
+solve_now_job = {"id": 0, "running": False, "started": "", "result": None, "image": None}
+
+def _solve_now_worker(job_id, max_wait, n_stars):
+    out = {"solved": False, "requested": time.time()}
+    picture = None
+    try:
+        import solve_now as sn  # same folder; its own main() only runs when started as a script
+        deadline = time.time() + max(0.0, float(max_wait))
+        while True:
+            path, reply = sn.latest_image(config)
+            if path is not None:
+                break
+            if time.time() >= deadline:
+                out["reason"] = "no image file: the camera's latest file name is '%s'" % reply
+                out["camera_reply"] = reply
+                break
+            time.sleep(0.25)
+        if path is not None:
+            sn.wait_until_written(path)
+            out.update(sn.solve(path, config, int(n_stars), "output_solve_now", write_axy=writeANxy))
+            out["image_age_s"] = round(time.time() - out["image_time"], 1)
+            try:
+                picture = sn.thumbnail(path)
+            except Exception as error:
+                out["image_error"] = repr(error)
+    except Exception as error:
+        out["reason"] = "error: %r" % (error,)
+    out["finished"] = time.time()
+    with solve_now_lock:
+        if solve_now_job["id"] == job_id:
+            solve_now_job["result"] = out
+            solve_now_job["image"] = picture
+            solve_now_job["running"] = False
+
+def ps_solve_now(max_wait=10.0, n_stars=15):
+    with solve_now_lock:
+        if solve_now_job["running"]:
+            return {"started": False, "busy": True, "id": solve_now_job["id"]}
+        solve_now_job["id"] += 1
+        solve_now_job["running"] = True
+        solve_now_job["started"] = time.strftime('%Y-%m-%dT%H:%M:%S')
+        solve_now_job["result"] = None
+        solve_now_job["image"] = None
+        job_id = solve_now_job["id"]
+    threading.Thread(target=_solve_now_worker, args=(job_id, max_wait, n_stars), daemon=True).start()
+    return {"started": True, "id": job_id}
+
+def ps_solve_result():
+    with solve_now_lock:
+        return {"id": solve_now_job["id"], "running": solve_now_job["running"],
+                "started": solve_now_job["started"], "result": solve_now_job["result"]}
+
+def ps_solve_image():
+    with solve_now_lock:
+        return {"id": solve_now_job["id"], "image": solve_now_job["image"]}
+
 def log_data(logfile_path, offset):
     with open(logfile_path, "a") as log_file:
         try:
@@ -396,6 +461,22 @@ if __name__ == "__main__":
         "PS.simulate",
         simulate,
         "Send [0.1, 0.1, 0] for 10 seconds, then [0, 0, 0] for 10 seconds.",
+    )
+    # Local fix 2026-12-09 (evening): star picker commands, see ps_solve_now()
+    plate_solver_commander.def_(
+        "PS.solve_now",
+        ps_solve_now,
+        "Solve the camera's latest image once, in the background (args: max_wait s, n_stars). Answers at once.",
+    )
+    plate_solver_commander.def_(
+        "PS.solve_result",
+        ps_solve_result,
+        "Result of the last PS.solve_now: pointing, brightest stars, or why it could not solve.",
+    )
+    plate_solver_commander.def_(
+        "PS.solve_image",
+        ps_solve_image,
+        "Small 8-bit picture (base64) of the image of the last PS.solve_now.",
     )
 
     # Make output folder (updated to unique log files - TODO: Path to logs/ ?)
