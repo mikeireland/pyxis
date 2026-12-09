@@ -26,6 +26,11 @@ LEDs GLOB_CM_LEDs; //Main LED struct
 // Local fix 2026-12-08 (2nd review): after a failed LEDOn/LEDOff the LED may or may not have
 // switched (the reply can be late), so the next two LED measurements are not trusted.
 int GLOB_CM_UNTRUSTED_MEASUREMENTS = 0;
+// Local fix 2026-12-09: per-camera distance calibration, [CoarseMet] range_scale in the config.
+// The distance from the LED pair (90 mm / angular separation) is multiplied by this factor.
+// Sinistra's camera: 1.023 from three tape-measured distances on 2026-12-09. Only the reported
+// distance uses it; the alignment calculation (x0, alpha_c) is unchanged.
+double GLOB_CM_RANGE_SCALE = 1.0;
 int GLOB_CM_ONFLAG = 0; //Are the LEDs on?
 int GLOB_CM_ENABLEFLAG = 0; //Is the coarse metrology to be enabled?
 
@@ -215,6 +220,12 @@ struct CoarseMet: FLIRCameraServer{
         std::string RB_port = config["CoarseMet"]["RB_port"].value_or("4000");
         std::string DA_port = config["CoarseMet"]["DA_port"].value_or("4000");
         std::string IP = config["CoarseMet"]["IP"].value_or("192.168.1.4");
+        GLOB_CM_RANGE_SCALE = config["CoarseMet"]["range_scale"].value_or(1.0); // Local fix 2026-12-09
+        if (!(GLOB_CM_RANGE_SCALE > 0.5 && GLOB_CM_RANGE_SCALE < 2.0)) {
+            cout << "range_scale " << GLOB_CM_RANGE_SCALE << " is not plausible; using 1.0" << endl;
+            GLOB_CM_RANGE_SCALE = 1.0;
+        }
+        cout << "Coarse metrology range_scale = " << GLOB_CM_RANGE_SCALE << endl;
 
         // Turn into a TCPString
         GLOB_RB_TCP = "tcp://" + IP + ":" + RB_port;
@@ -276,7 +287,37 @@ struct CoarseMet: FLIRCameraServer{
         j["dlt_p"]   = {{"x", err.dlt_p.x},   {"y", err.dlt_p.y}};//in unit of mm, "x" is offset in Z direction (vertical), "y" is offset in Y direction (horizontal)
         j["alpha_t"] = {{"x", err.alpha_t.x * GLOB_PIX_PER_RAD}, {"y", err.alpha_t.y * GLOB_PIX_PER_RAD}};//in unit of pixels
         j["exp_alpha_t"] = {{"x", err.exp_alpha_t.x * GLOB_PIX_PER_RAD}, {"y", err.exp_alpha_t.y * GLOB_PIX_PER_RAD}};//in unit of pixels
+        json dj = getDistance(); // Local fix 2026-12-09: calibrated distance alongside
+        j["d_mm"] = dj["d_mm"];
+        j["d_raw_mm"] = dj["d_raw_mm"];
 
+        return j;
+    }
+
+    /*
+    Local fix 2026-12-09: distance from Navis's coarse metrology camera to the deputy's LED pair.
+    Output: d_mm (calibrated = d_raw_mm * range_scale), d_raw_mm (90 mm / angular separation),
+    sep_px (LED separation in pixels), range_scale, valid (false if both LEDs were not found).
+    */
+    json getDistance(){
+        LEDs leds = getLEDpositions();
+        json j;
+        j["range_scale"] = GLOB_CM_RANGE_SCALE;
+        const bool ok = leds.LED1_x >= 0 && leds.LED1_y >= 0 && leds.LED2_x >= 0 && leds.LED2_y >= 0;
+        const double sep = std::hypot(leds.LED2_x - leds.LED1_x, leds.LED2_y - leds.LED1_y);
+        if (!ok || sep < 1.0) {
+            j["valid"] = false; j["d_mm"] = -1.0; j["d_raw_mm"] = -1.0; j["sep_px"] = sep;
+            return j;
+        }
+        cv::Point2d a1 = image::angle_to_center(cv::Point2d(leds.LED1_x, leds.LED1_y), GLOB_WIDTH,
+                                                (double)GLOB_IMSIZE / GLOB_WIDTH, GLOB_PIX_PER_RAD);
+        cv::Point2d a2 = image::angle_to_center(cv::Point2d(leds.LED2_x, leds.LED2_y), GLOB_WIDTH,
+                                                (double)GLOB_IMSIZE / GLOB_WIDTH, GLOB_PIX_PER_RAD);
+        const double d_raw = image::estimate_d(a1, a2);
+        j["valid"] = d_raw > 0;
+        j["d_raw_mm"] = d_raw;
+        j["d_mm"] = d_raw * GLOB_CM_RANGE_SCALE;
+        j["sep_px"] = sep;
         return j;
     }
 
@@ -321,6 +362,7 @@ COMMANDER_REGISTER(m)
         .def("getparams", &CoarseMet::getparams, "Get all parameters")
         .def("resetUSBPort", &CoarseMet::resetUSBPort, "Reset the USB port on the HUB [string HUB name, string port number]")
         .def("getLEDs", &CoarseMet::getLEDpositions, "Get positions of two LEDs")
+        .def("getDistance", &CoarseMet::getDistance, "Calibrated distance to the deputy LED pair (mm), raw distance, LED separation (px), range_scale")
         .def("getAlignmentError", &CoarseMet::getAlignmentError, 
             "Calculate the alignment error based on LEDs in coarse metrology camera. Return alpha_1, alpha_2, delta_p, alpha_t, expected alpha_t (all 2D vectors).")
         .def("enableLEDs", &CoarseMet::enableCoarseMetLEDs, "Enable the blinking and measuring loop [flag]");

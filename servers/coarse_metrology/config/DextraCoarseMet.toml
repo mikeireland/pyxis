@@ -32,3 +32,6 @@ cam_ID = "USB\\VID_1E10&SRL_20031592"
 RB_port = "4200" #Dextra Robot port
 DA_port = "4201" #Dextra auxillary port
 IP = "192.168.1.4" #Dextra IP
+# Distance calibration for this camera: reported distance = 90 mm / LED angular separation x
+# range_scale. Not calibrated yet (Sinistra's camera needed 1.023 on 2026-12-09).
+range_scale = 1.0

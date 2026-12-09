@@ -38,6 +38,31 @@ cv::Point2d LinearGradientInterp::operator()(const cv::Mat &image,
            static_cast<cv::Point2d>(sub_rect.tl());
 }
 
+// Local fix 2026-12-09: intensity-weighted centroid of the pixels within `radius` of `peak`, with
+// weight = value - fraction * value(peak); pixels at or below that level are ignored. The window is
+// clipped to the image. Falls back to the integer peak if nothing is above the level.
+cv::Point2d cog_refine(const cv::Mat &image, const cv::Point &peak, int radius, double fraction) {
+    if (image.empty() || peak.x < 0 || peak.y < 0 || peak.x >= image.cols || peak.y >= image.rows)
+        return cv::Point2d(peak.x, peak.y);
+    const int x0 = std::max(0, peak.x - radius), x1 = std::min(image.cols - 1, peak.x + radius);
+    const int y0 = std::max(0, peak.y - radius), y1 = std::min(image.rows - 1, peak.y + radius);
+    cv::Mat win; // only the window is converted
+    image(cv::Rect(x0, y0, x1 - x0 + 1, y1 - y0 + 1)).convertTo(win, CV_64F);
+    const double top = win.at<double>(peak.y - y0, peak.x - x0);
+    if (!(top > 0)) return cv::Point2d(peak.x, peak.y);
+    const double level = fraction * top;
+    double sw = 0, sx = 0, sy = 0;
+    for (int y = y0; y <= y1; y++) {
+        const double *row = win.ptr<double>(y - y0);
+        for (int x = x0; x <= x1; x++) {
+            const double w = row[x - x0] - level;
+            if (w > 0) { sw += w; sx += w * x; sy += w * y; }
+        }
+    }
+    if (sw <= 0) return cv::Point2d(peak.x, peak.y);
+    return cv::Point2d(sx / sw, sy / sw);
+}
+
 Point2D<double>
 ImageProcessSubMatInterp::get_location(const cv::Mat &image_on,
                                        const cv::Mat &image_off) {
@@ -67,6 +92,9 @@ ImageProcessSubMatInterp::get_location(const cv::Mat &image_on,
     double maxVal1, maxVal2;
 
     // take maximum, find centroid in region, then set a circle around centroid to 0, and repeat
+    // Local fix 2026-12-09: keep an unmasked copy so that both peaks are refined on the same image.
+    cv::Mat smoothed;
+    if (subpixel) diff_image.copyTo(smoothed);
     cv::minMaxLoc(diff_image, nullptr, &maxVal1, nullptr, &p.p1);
     //p_ret.p1 = interp(diff_image, p.p1); // !!! Fails at the edge of the image
     p_ret.p1 = p.p1;
@@ -75,6 +103,10 @@ ImageProcessSubMatInterp::get_location(const cv::Mat &image_on,
     cv::minMaxLoc(diff_image, nullptr, &maxVal2, nullptr, &p.p2);
     //p_ret.p2 = interp(diff_image, p.p2); // !!! Fails at the edge of the image
     p_ret.p2 = p.p2;
+    if (subpixel) { // Local fix 2026-12-09
+        p_ret.p1 = cog_refine(smoothed, p.p1, cog_radius, cog_fraction);
+        p_ret.p2 = cog_refine(smoothed, p.p2, cog_radius, cog_fraction);
+    }
 
     if (maxVal2 < led_ratio_threshold * maxVal1) {
         // Second peak is too weak, likely noise. led_ratio_threshold is defined in the image.hpp

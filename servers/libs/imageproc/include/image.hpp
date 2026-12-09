@@ -27,6 +27,13 @@ struct ImageProcessSubMatInterp {
     int gauss_radius = 21;
     std::size_t margin = 20;
     int threshold = 10;
+    // Local fix 2026-12-09: sub-pixel LED positions. Each peak is refined by an intensity-weighted
+    // centroid of the smoothed difference image: pixels within cog_radius of the integer peak,
+    // weight = value - cog_fraction * peak (negative weights dropped). Works on saturated
+    // (flat-topped) LEDs and at the image edge. subpixel = false gives the old integer positions.
+    bool subpixel = true;
+    int cog_radius = 8;
+    double cog_fraction = 0.3;
 
     cv::Mat diff_image;
     cv::Rect_<int> sub_rect{cv::Point_<int>{0, 0}, cv::Point_<int>{1440, 1080}};
@@ -46,6 +53,9 @@ private:
     InterpFunc interp;
 };
 
+
+// Local fix 2026-12-09: intensity-weighted centroid around an integer peak (see subpixel above).
+cv::Point2d cog_refine(const cv::Mat &image, const cv::Point &peak, int radius, double fraction);
 
 cv::Point2d angle_to_center(const cv::Point2d& LEDposition, double img_width, double img_height, double pix_per_rad = 2.0);
 

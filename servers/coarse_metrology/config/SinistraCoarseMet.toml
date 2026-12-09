@@ -32,3 +32,9 @@ cam_ID = "USB\\VID_1E10&SRL_20031596"
 RB_port = "4300" #Sinistra robot port
 DA_port = "4301" #Deputy auxillary port
 IP = "192.168.1.5" #Sinistra IP
+# Distance calibration for this camera (2026-12-09): reported distance = 90 mm / LED angular
+# separation x range_scale. Fitted to three tape measurements at 1.22, 1.62 and 2.04 m with sub-pixel
+# LED positions (an earlier fit with whole-pixel positions gave 1.031). The tape was read to a point
+# next to the camera, about 28 mm further away than the camera's own reference point; that offset is
+# not applied here.
+range_scale = 1.023

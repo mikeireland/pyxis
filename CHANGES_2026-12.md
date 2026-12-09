@@ -271,6 +271,33 @@ The changes:
   known whether that switch is wired. Navis and Dextra still run their old firmware. Flashing resets
   the Teensy step counts to zero.
 - Sinistra's goniometer stage was found to have a damaged bearing at the end of these tests.
+- *9 December*: Navis's robot Teensy was also flashed with firmware 3 (same file) and runs the new
+  `robot_driver`. Navis's goniometer is blocked mechanically (by a cable connector) before either
+  limit switch can be reached in both directions, so a two-switch homing is not possible on Navis
+  as built; neither pin ever went low there. Homing by limit switches has been put aside for now.
+
+## 7d. Coarse metrology ranging: sub-pixel LEDs, per-camera distance scale (9 December)
+
+- **Sub-pixel LED positions** (`servers/libs/imageproc`). The LED finder used whole-pixel peak
+  positions (the old interpolation was commented out), so the distance moved in steps of
+  d² / (90 mm × 2203 px/rad): about 6 mm at 1.1 m and 19 mm at 2 m. Each peak is now refined by an
+  intensity-weighted centroid of the smoothed difference image (pixels within 8 px of the peak, above
+  30 % of the peak value; clipped at the image edge). This works on saturated, flat-topped LEDs, where
+  a three-point interpolation does not. `subpixel = false` gives the old behaviour. The alignment
+  error also uses these positions.
+- **`[CoarseMet] range_scale`** in each coarse metrology config (default 1.0). The reported distance
+  is 90 mm / (LED angular separation) × range_scale. Sinistra's camera: **1.023**, from three
+  tape-measured distances (1.22, 1.62, 2.04 m; residuals < 0.3 mm). The LED spacing was checked to be
+  90 mm, so the camera's effective plate scale is about 2.3 % larger than 7.6 mm / 3.45 µm (lens
+  focal-length tolerance; focusing at 1-2 m alone accounts for about 0.5 %). Dextra's camera is not
+  calibrated (1.0). The alignment calculation (`x0`, `alpha_c`) does **not** use range_scale.
+- **`CM.getDistance`** returns `d_mm` (calibrated), `d_raw_mm`, `sep_px`, `range_scale`, `valid`;
+  `CM.getAlignmentError` also returns `d_mm` and `d_raw_mm`.
+- *Hardware (Navis camera looking at Sinistra)*: the reading scatter at a fixed position went from
+  one whole step (6-19 mm) to 0.2-1.4 mm (standard deviation over 10 s). Driving Sinistra under
+  control of `d_mm` to 1600 mm and 1200 mm stopped within 1 mm of the target each time.
+- The wheel odometry (`RC.get_movement`) under-reports straight-line travel by about 7 % (tape and
+  coarse metrology agree on this). Not changed.
 
 ## 8. Still open / not verified
 
