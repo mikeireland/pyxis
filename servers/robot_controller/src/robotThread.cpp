@@ -384,8 +384,11 @@ void track() {
 
 	// the constant on the following line is arc-seconds per radian.
 	if (g_status.st_status == StState::ST_SLEW_CLOSE) is_tracking = 1.0;
-	double elevation_target = ARCSEC_TO_RAD*saturation(g_vel.el + 
-		is_tracking*(g_egain*(g_alt+g_alt_off) + g_eint*g_esum));
+	// Local fix 2026-12-09: g_el_dir (+1/-1, RC.set_el_dir) is the measured sense of the goniometer.
+	// With it set correctly a POSITIVE elevation gain closes the loop; with the default +1 this
+	// line is what it always was.
+	double elevation_target = ARCSEC_TO_RAD*saturation(g_vel.el +
+		is_tracking*g_el_dir*(g_egain*(g_alt+g_alt_off) + g_eint*g_esum));
 	velocity_target.x = 0.001*g_vel.velocity*g_vel.x;
 	velocity_target.y = 0.001*g_vel.velocity*g_vel.y;
 	velocity_target.z = 0.001*g_vel.velocity*g_vel.z;

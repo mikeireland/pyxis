@@ -20,6 +20,12 @@
     port = "4100" 
     description = "Motor/Actuator control for the chief Navis"
     module_type = "RobotControlWidget" # What GUI class?
+    # Closed-loop tracking gains (2026-12-09): [yaw, elevation, yaw integral, elevation integral], sent by the
+    # state machine as RC.set_gains each time this robot enters SLEW_CLOSE (remove the line to send nothing).
+    # Speed ("/s) = gain x star tracker offset ("). Yaw must be negative. Elevation is positive once the
+    # elevation direction has been measured on the sky and set with RC.set_el_dir (tools/night/pyxis_night.py).
+    # The "Set Gains" button in the GUI still works and holds until the robot next leaves SLEW_CLOSE.
+    track_gains = [-0.02, 0.02, 0.0, 0.0]
     n_state_machines = 2
 
     [Navis.ChiefAux]
@@ -166,6 +172,12 @@
     port = "4200"
     description = "Motor/Actuator control for the deputy Dextra"
     module_type = "RobotControlWidget" # What GUI class?
+    # Closed-loop tracking gains (2026-12-09): [yaw, elevation, yaw integral, elevation integral], sent by the
+    # state machine as RC.set_gains each time this robot enters SLEW_CLOSE (remove the line to send nothing).
+    # Speed ("/s) = gain x star tracker offset ("). Yaw must be negative. Elevation is positive once the
+    # elevation direction has been measured on the sky and set with RC.set_el_dir (tools/night/pyxis_night.py).
+    # The "Set Gains" button in the GUI still works and holds until the robot next leaves SLEW_CLOSE.
+    track_gains = [-0.02, 0.02, 0.0, 0.0]
     n_state_machines = 2
 
     [Dextra.DeputyAux]
@@ -232,6 +244,12 @@
     port = "4300"
     description = "Motor/Actuator control for the deputy Sinistra"
     module_type = "RobotControlWidget" # What GUI class?
+    # Closed-loop tracking gains (2026-12-09): [yaw, elevation, yaw integral, elevation integral], sent by the
+    # state machine as RC.set_gains each time this robot enters SLEW_CLOSE (remove the line to send nothing).
+    # Speed ("/s) = gain x star tracker offset ("). Yaw must be negative. Elevation is positive once the
+    # elevation direction has been measured on the sky and set with RC.set_el_dir (tools/night/pyxis_night.py).
+    # The "Set Gains" button in the GUI still works and holds until the robot next leaves SLEW_CLOSE.
+    track_gains = [-0.02, 0.02, 0.0, 0.0]
     n_state_machines = 2
 
     [Sinistra.DeputyAux]

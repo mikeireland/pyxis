@@ -75,6 +75,8 @@ double g_yaw_target = 0.0;
 double g_el_target = 0.0;
 double g_slew_deadline_s = 0.0; // Local fix 2026-12-08, see Globals.h
 bool g_slew_end_idle = false;
+int g_el_dir = 1; // Local fix 2026-12-09, see Globals.h
+bool g_el_dir_set = false;
 double steady_seconds() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
@@ -161,6 +163,12 @@ struct RobotControlServer {
         g_vel = g_zero_vel;
         g_ygain = 0;
         g_egain=0;
+        // Local fix 2026-12-09: the integral gains (and sums) were left as they were, so RC.status
+        // showed half the gains still set after a stop.
+        g_yint = 0;
+        g_eint = 0;
+        g_ysum = 0.0;
+        g_esum = 0.0;
         GLOBAL_SERVER_STATUS = GssState::ROBOT_TRANSLATE;
         GLOBAL_STATUS_CHANGED = true;
         return 0;
@@ -248,7 +256,9 @@ struct RobotControlServer {
             
             // We need to know arcseconds per step for elevation.
             double arcsec_per_el_step = 0.090;
-            g_el_target = g_status.delta_motors[6] + g_alt / arcsec_per_el_step;
+            // Local fix 2026-12-09: g_el_dir (+1 or -1, RC.set_el_dir) says whether a rising step
+            // count raises or lowers the altitude. With the default +1 this is the same as before.
+            g_el_target = g_status.delta_motors[6] + g_el_dir * g_alt / arcsec_per_el_step;
             // Local fix 2026-12-08: the elevation velocity used to be -3600 for g_alt > 1800 and
             // +3600 for g_alt < -1800. 3600"/s is above the goniometer's full scale (3094"/s),
             // so the 16-bit velocity wrapped around and the motor actually ran at ~2605"/s in
@@ -261,9 +271,9 @@ struct RobotControlServer {
             const double blind_slew_el_rate = 2600.0; // arcsec/s, must stay below 3094
             const double el_threshold = force_blind_slew ? 0.0 : 1800.0; // Local fix 2026-12-08
             if (g_alt > el_threshold)
-                g_vel.el = blind_slew_el_rate;
+                g_vel.el = g_el_dir * blind_slew_el_rate;
             else if (g_alt < -el_threshold)
-                g_vel.el = -blind_slew_el_rate;
+                g_vel.el = -g_el_dir * blind_slew_el_rate;
             else
                 g_vel.el = 0.0;
 
@@ -318,6 +328,10 @@ struct RobotControlServer {
         g_vel = g_zero_vel;
         g_ygain = 0;
 	    g_egain = 0;
+        g_yint = 0; // Local fix 2026-12-09, as in stop_robot_loop
+        g_eint = 0;
+        g_ysum = 0.0;
+        g_esum = 0.0;
         GLOBAL_SERVER_STATUS = GssState::ROBOT_DISCONNECT;
         GLOBAL_STATUS_CHANGED = true;
         // Guard: join() on a thread that was never started throws std::system_error.
@@ -448,9 +462,29 @@ struct RobotControlServer {
         // went straight to closed loop with this one elevation error held for ever (nothing
         // updates it), and after a large one the closed loop re-applied the whole original
         // error: with a non-zero elevation gain the goniometer ran on to its end stop.
-        handle_ST_angles(0.0, -el_angle, 0.0, true);
+        // Local fix 2026-12-09: this move is in step counts (back to step 0), not in altitude,
+        // so undo the g_el_dir that handle_ST_angles applies (g_el_dir * g_el_dir = 1).
+        handle_ST_angles(0.0, -el_angle * g_el_dir, 0.0, true);
         std::cout << "Setting elevation to 90 degrees" << std::endl;
 }
+
+    // Local fix 2026-12-09: +1 if a rising goniometer step count raises the altitude seen by the
+    // star tracker, -1 if it lowers it (see Globals.h). Refused during a blind slew, whose
+    // target and velocity were computed with the old value.
+    int set_el_dir(int dir) {
+        if (dir != 1 && dir != -1) {
+            throw std::invalid_argument("RC.set_el_dir: use 1 or -1, not " + std::to_string(dir));
+        }
+        std::lock_guard<std::mutex> lock(GLOB_STATUS_LOCK);
+        if (g_status.st_status == StState::ST_SLEW_BLIND) {
+            throw std::runtime_error("RC.set_el_dir: not during a blind slew");
+        }
+        g_el_dir = dir;
+        g_el_dir_set = true;
+        g_esum = 0.0; // the elevation integral was built up with the old direction
+        std::cout << "Elevation direction set to " << g_el_dir << std::endl;
+        return g_el_dir;
+    }
 
 };
 
@@ -467,7 +501,13 @@ namespace nlohmann {
             {"loop_counter", L.loop_counter},
             {"st_status", static_cast<int>(L.st_status)},     // RC ST number
             {"st_state", to_string(L.st_status)},             // RC ST name
-            {"gonio_limits", L.gonio_limits}                  // Local fix 2026-12-08
+            {"gonio_limits", L.gonio_limits},                 // Local fix 2026-12-08
+            // Local fix 2026-12-09: what the tracking loop is working with, so that an operator
+            // or a script can see it (the gains could not be read back before).
+            {"el_dir", g_el_dir},                             // RC.set_el_dir
+            {"el_dir_set", g_el_dir_set},                     // false = still the default, not measured
+            {"gains", json::array({g_ygain, g_egain, g_yint, g_eint})}, // RC.set_gains: yaw, el, yaw int., el int.
+            {"st_offsets", json::array({g_az, g_alt})}        // last star tracker offsets, arcsec (az, alt)
             };
         }
 
@@ -523,5 +563,6 @@ COMMANDER_REGISTER(m)
         .def("move_motor", &RobotControlServer::move_single_motor, "Move a single motor [index 0/1/2, velocity m/s].")
         .def("set_origin", &RobotControlServer::set_origin, "Set the current step counts as origin for the robot movement.")
         .def("get_movement", &RobotControlServer::get_movement, "Get the culmulated movement of the robot in x, y, z (mm), azimuth and elevation (deg).")
-        .def("set_el_90", &RobotControlServer::set_el_90, "Align the elevation to vertical by moving the goniometer to zero step count.");
+        .def("set_el_90", &RobotControlServer::set_el_90, "Align the elevation to vertical by moving the goniometer to zero step count.")
+        .def("set_el_dir", &RobotControlServer::set_el_dir, "Elevation direction: 1 if a rising goniometer step count raises the altitude, -1 if it lowers it.");
 }

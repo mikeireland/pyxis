@@ -77,6 +77,13 @@ extern double g_el_target;
 extern double g_slew_deadline_s;
 extern bool g_slew_end_idle;
 double steady_seconds();
+// Local fix 2026-12-09: which way the goniometer changes the altitude the star tracker sees.
+// +1: a rising goniometer step count raises the altitude (what the code always assumed);
+// -1: a rising step count lowers it. Which one is true depends on which side of vertical the
+// telescope leans, so it is measured on the sky (two plate solves around a small goniometer
+// move) and set with RC.set_el_dir. Used by the blind slew and by the closed loop.
+extern int g_el_dir;
+extern bool g_el_dir_set; // true once RC.set_el_dir has been called since this program started
 
 // Log filename
 extern std::string g_filename;

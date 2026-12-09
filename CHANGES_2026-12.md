@@ -299,13 +299,64 @@ The changes:
 - The wheel odometry (`RC.get_movement`) under-reports straight-line travel by about 7 % (tape and
   coarse metrology agree on this). Not changed.
 
+## 7e. Before the first night outdoors: elevation direction switch, tracking gains, night helper (9 December)
+
+Three things were missing for an unattended "solve, slew, track" run.
+
+**Elevation direction (`servers/robot_controller`).** Whether a rising goniometer step count raises
+or lowers the altitude depends on which side of vertical the telescope leans (checked by hand on
+Sinistra on 8 December and on Navis on 9 December: on the side the telescope leaned to, a rising
+step count tilted it further down). The code assumed one fixed sense.
+- New command `RC.set_el_dir 1|-1` (`g_el_dir`). `+1` = rising step count raises the altitude: the
+  default, and exactly the old behaviour. `-1` = it lowers it. The blind slew (target step count and
+  velocity sign) and the closed loop use it, so with the direction set correctly a **positive**
+  elevation gain closes the loop. Refused during a blind slew. `RC.set_el_90` is in step counts and
+  is not affected. Not stored: it is back to the default when `robot_driver` restarts.
+- `RC.status` now also reports `el_dir`, `el_dir_set` (false until `RC.set_el_dir` has been called),
+  `gains` (yaw, elevation, yaw integral, elevation integral; they could not be read back before) and
+  `st_offsets` (last star tracker offsets, arcsec).
+- `RC.stop` and `RC.disconnect` now zero the integral gains and sums too (they only zeroed the
+  proportional gains).
+- Tested on the shadow stack (fake Teensy): 20/20, including both signs in a 1 degree blind slew and
+  in the closed loop. **Not yet run on a robot.**
+
+**Tracking gains (`gui/fsm.py`, `gui/port_setup.toml`).** Nothing set the gains: the robot
+controller starts with 0, and `RC.stop` (every SOFT_RESET and STOP) zeroes them, so in SLEW_CLOSE the
+robot did not follow until somebody pressed "Set Gains" - and silently stopped following after any
+reset. Now the state machine sends `RC.set_gains` once each time a robot enters SLEW_CLOSE, with
+`track_gains = [yaw, el, yaw integral, el integral]` from that robot's `RobotControl` entry in
+`port_setup.toml` (starting values `[-0.02, 0.02, 0, 0]`; no entry = nothing sent). While
+`el_dir_set` is false the two elevation gains are sent as 0, because with the wrong direction a
+positive elevation gain drives the telescope away from the target. Gains typed into the GUI
+afterwards hold until the robot next leaves SLEW_CLOSE. Logged as `ST-Gains` in the event log.
+
+**Night helper (`tools/night/pyxis_night.py`, `servers/plate_solver/solve_now.py`).**
+`solve_now.py` runs on a robot: it solves the star tracker's latest image once, without the plate
+solver server, target or state machine, and prints the pointing (RA/Dec of the reference pixel,
+altitude/azimuth at the time of the image) and the sky positions of the brightest sources. Checked
+against the stored 8 October images on Navis (same RA/Dec as the plate solver; the same stars come
+out at the same RA/Dec within a few arcsec in two images 169 s apart). `pyxis_night.py` runs on the
+control PC:
+- `check` - read-only: control loop running, motor power, battery, camera connected and saving
+  every frame, plate solver state and its description text, target set and above the horizon, clock
+  difference, elevation direction set. Each problem comes with the button to press.
+- `where <robot> [--set N]` - where the telescope points and the brightest stars in the field
+  (names from SIMBAD by position when there is internet); `--set N` makes star N the target
+  (`0` = the current pointing). This is how to pick a target without typing coordinates; the plate
+  solver itself does not solve until a target is set.
+- `probe <robot> --go` - measures the elevation direction on the sky: solve, move the goniometer
+  about 0.3 degrees, solve, move back; compares the altitude change with the step count change and
+  sends `RC.set_el_dir`. Then the same for yaw (report only). Watches the motor current, stops on
+  any error. Without `--go` it only lists what is not ready. Logic tested offline with fake servers
+  (12/12); **the real measurement needs stars.**
+
 ## 8. Still open / not verified
 
 - Translation, levelling and +-1 degree blind slews were run on Navis and Sinistra on 8 December
   (afternoon). The closed loop on a real robot is still to do.
-- Which sign of the tracking gains (`RC.set_gains`) worked in earlier on-sky tracking is not recorded
-  anywhere we could find. From the yaw convention measured on 8 December, the azimuth (yaw) gain must be
-  negative. The elevation gain sign is not yet checked.
+- Tracking gains: the yaw gain must be negative (yaw convention measured on 8 December; team notes
+  from May-June 2025 also used -0.02 to -0.05). The elevation sign depends on the side of vertical and
+  is now measured each night with `pyxis_night.py probe` (see 7e).
 - The Teensy firmware has no "stop if no command arrives" timeout, and the goniometer limit switches
   are only reported, not acted on (see 7c). The pin-17 switch is not verified.
 - The deputies need `git pull`, a rebuild, and restarted servers before they get any of this.
@@ -313,7 +364,10 @@ The changes:
 
 ## Checklist for the next motion / on-sky test
 
-1. Set the target on the Navis Target tab first.
+0. `python tools/night/pyxis_night.py check` and fix what it lists. With the star tracker saving
+   images: `pyxis_night.py probe <robot> --go` (elevation direction), then
+   `pyxis_night.py where <robot> --set N` to choose a target.
+1. Set the target on the Navis Target tab first (or with `where --set`, see 0).
 2. Before START, check that `RC.status` answers and that the robot is idle.
 3. Watch the first blind slew in each axis and be ready to stop it (GUI STOP, or `stop_STprocess`).
    Note whether it turns towards the star.

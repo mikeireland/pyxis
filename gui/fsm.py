@@ -166,6 +166,9 @@ class FSM:
         # Local fix 2026-12-07 (night): what has already been sent to the servers since this
         # robot last entered READY_TO_SLEW (None = not in READY_TO_SLEW). See _run.
         self.st_ready_sent = {"Navis": None, "Dextra": None, "Sinistra": None}
+        # Local fix 2026-12-09: whether the tracking gains have been sent to the robot controller
+        # since this robot last entered SLEW_CLOSE. See _send_track_gains.
+        self.st_gains_sent = {"Navis": False, "Dextra": False, "Sinistra": False}
         # Local fix 2026-12-08 (2nd review): whether the alignment process has given this deputy a
         # (possibly non-zero) translation that has not been stopped yet. _halt_deputy only acts then.
         self.cm_moving = {"DextraRobotControl": False, "SinistraRobotControl": False}
@@ -686,6 +689,49 @@ class FSM:
             print(f"Unknown platform name: {robot}. Cannot start ST process.")
         return None
 
+    def _send_track_gains(self, robot):
+        """Local fix 2026-12-09. Send the closed-loop gains to this robot's controller, once each
+        time the robot enters SLEW_CLOSE.
+
+        Nothing used to set them: the robot controller starts with all gains 0 and RC.stop (sent
+        by every SOFT_RESET and STOP) zeroes them again, so in SLEW_CLOSE the robot did not move
+        until somebody pressed "Set Gains" in the GUI - and stopped following again, with the
+        state still SLEW_CLOSE, after any reset. The values are "track_gains" in this robot's
+        RobotControl entry of port_setup.toml: [yaw, elevation, yaw integral, elevation integral].
+        No such entry = nothing is sent (the old behaviour). Gains typed into the GUI afterwards
+        stay until the robot next leaves SLEW_CLOSE.
+        Signs: yaw must be NEGATIVE (checked on the robots 2026-12-08); elevation is POSITIVE once
+        the elevation direction has been measured and set with RC.set_el_dir. Until then (RC.status
+        "el_dir_set" false, or a robot controller too old to report it) the two elevation gains are
+        sent as 0: with the wrong direction a positive elevation gain drives the telescope AWAY
+        from the target."""
+        self.st_gains_sent[robot] = True # once per entry, also when there is nothing to send
+        rc_client = self.clients.get(robot + "RobotControl")
+        if rc_client is None:
+            return
+        gains = rc_client.settings.get("track_gains")
+        if not gains:
+            return
+        try:
+            values = [float(g) for g in gains]
+        except (TypeError, ValueError):
+            values = []
+        if len(values) != 4:
+            self._log_event(self.status_logs["Event"], "error", "ST-Gains", f"{robot}: track_gains in port_setup.toml must be 4 numbers, got {gains!r}; no gains sent.")
+            return
+        if not rc_client.socket.connected:
+            self.st_gains_sent[robot] = False # try again on the next pass
+            return
+        note = ""
+        el_dir_set = isinstance(rc_client.status, dict) and rc_client.status.get("el_dir_set") is True
+        if not el_dir_set and (values[1] != 0.0 or values[3] != 0.0):
+            values[1] = values[3] = 0.0
+            note = " Elevation gains sent as 0: the elevation direction has not been set (RC.set_el_dir)."
+        command = "RC.set_gains " + ",".join(str(v) for v in values)
+        response = rc_client.socket.send_command(command)
+        self._log_event(self.status_logs["Event"], "error" if note else "info", "ST-Gains",
+                        f"{robot}: entered SLEW_CLOSE, sent {command} (reply {response!r}).{note}")
+
     def stop_STprocess(self, robot):
         """Stop the ST&PO process on the specified robot"""
         if robot in ["Navis", "Dextra", "Sinistra"]:
@@ -943,6 +989,12 @@ class FSM:
                     if ST_state != StarTrackerState.READY_TO_SLEW:
                         self.st_ready_sent[robot] = None
 
+                    # Local fix 2026-12-09: closed-loop gains, once per entry into SLEW_CLOSE.
+                    if ST_state != StarTrackerState.SLEW_CLOSE:
+                        self.st_gains_sent[robot] = False
+                    elif not self.st_gains_sent[robot]:
+                        self._send_track_gains(robot)
+
                     if ST_state == StarTrackerState.READY_TO_SLEW:
                         # Local fix 2026-12-07 (night). These commands used to be sent on EVERY
                         # pass of this loop (about 5 times a second) while the robot controller's
@@ -1024,7 +1076,7 @@ class FSM:
                         self.star_tracker_states[robot] = StarTrackerState.SOFT_RESET
                         self._log_fsm_status(logfile_path, robot, "ST", self.star_tracker_states[robot], "HARD_RESET completed.")
                 else: # STOP or IDLE state
-                    pass
+                    self.st_gains_sent[robot] = False # Local fix 2026-12-09
 
                 time.sleep(0.05)
             
