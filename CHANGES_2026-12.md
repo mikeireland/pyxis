@@ -418,6 +418,21 @@ Distance line shows no number unless the camera is in 1-frame mode, and says "un
 successive readings differ by more than 20%. Offline tests only (47 cases in the align-button
 test). Not changed: the metrology server still reports such noise as a valid LED pair.
 
+**Pupil alignment no longer ends star tracking (9 Dec, afternoon).** The plan of operations
+runs the coarse-metrology pupil alignment and the star tracking of a deputy together, but every
+alignment step (`RC.receive_AlignmentError`) went through `translate_robot()`, which switched the
+robot controller to ROBOT_TRANSLATE and set the yaw and elevation rates to zero: levelling, a
+blind slew or the closed loop stopped at the first step. Now, when the robot is in ROBOT_TRACK,
+the command only sets the sideways and vertical velocities, which `track()` already applies; the
+x velocity, the angular rates and the tracking state are left alone. Outside ROBOT_TRACK it
+translates as before. In the state machine, Stop Align sends `RC.receive_AlignmentError 0, 0`
+instead of `RC.stop` while that deputy's star-tracker process runs (RC.stop would end the
+tracking and zero the gains). Shadow test with a fake Teensy (9 checks): the old build left
+ROBOT_TRACK at the first alignment step and stopped a 5 degree blind slew after about 1.5
+degrees; the new one stays in ROBOT_TRACK, finishes the slew to SLEW_CLOSE with the full 5
+degrees of yaw while moving sideways, adds the vertical velocity on top of the levelling, and
+stops the sideways motion on a zero command. State machine: offline test. Not yet on hardware.
+
 ## 8. Still open / not verified
 
 - Translation, levelling and +-1 degree blind slews were run on Navis and Sinistra on 8 December

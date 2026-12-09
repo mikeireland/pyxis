@@ -375,7 +375,25 @@ struct RobotControlServer {
             if (z_vel < -3.0) z_vel = -3.0; //cap the velocity to 10cm/s
         }
 
-    
+
+        // Local fix 2026-12-09 (afternoon): pupil alignment while the robot tracks a star.
+        // translate_robot() switches the robot to ROBOT_TRANSLATE and zeroes the yaw and elevation
+        // rates, which ended star tracking (levelling, blind slew, closed loop) at the first
+        // alignment step, although the plan of operations has the two running together. track()
+        // already applies the sideways/vertical velocities in g_vel, so in ROBOT_TRACK only those
+        // two are changed now. The x velocity is kept as it was (g_vel.velocity only scales x, y
+        // and z); yaw, elevation, roll and pitch, and the tracking state, are not touched.
+        {
+            std::lock_guard<std::mutex> lock(GLOB_STATUS_LOCK);
+            if (GLOBAL_SERVER_STATUS == GssState::ROBOT_TRACK) {
+                g_vel.x = g_vel.velocity * g_vel.x;
+                g_vel.velocity = 1;
+                g_vel.y = y_vel;
+                g_vel.z = z_vel;
+                std::cout << ", tracking: alignment velocity (y): " << y_vel << ", (z): " << z_vel << '\n';
+                return 0;
+            }
+        }
         translate_robot(1, 0, y_vel, z_vel, 0.0, 0.0, 0.0, 0.0);
         std::cout << ", moving robot to reduce alignment error: "
                     << "vel(y): " << y_vel << ", vel(z): " << z_vel;

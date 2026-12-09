@@ -544,8 +544,9 @@ class FSM:
         """Local fix 2026-12-08: set the deputy's alignment translation to zero.
 
         RC.receive_AlignmentError 0, 0 is the same command the alignment loop uses, with zero
-        offsets: translate_robot with all velocities 0. NOTE: like every alignment step, it puts
-        the deputy's robot controller into ROBOT_TRANSLATE (out of ROBOT_TRACK). So it is only sent
+        offsets. With the robot controller from 2026-12-09 afternoon on, a deputy that tracks a star
+        (ROBOT_TRACK) only gets its sideways/vertical velocities zeroed; otherwise, like every
+        alignment step, it puts the robot controller into ROBOT_TRANSLATE. It is still only sent
         if this alignment process has itself sent the deputy a translation since the last stop
         (self.cm_moving), never to a deputy that the alignment never moved. Errors are only
         printed: this is called on paths that are already failing."""
@@ -691,19 +692,28 @@ class FSM:
             return False
 
 
+    def _cm_stop_command(self, deputy_name):
+        """Local fix 2026-12-09 (afternoon): how Stop Align stops the deputy. RC.stop also ends star
+        tracking (ROBOT_TRANSLATE, gains zero), so while this deputy's star-tracker process runs only
+        the alignment velocities are set to zero; the robot controller keeps tracking (it changes
+        only the sideways/vertical velocities when it is in ROBOT_TRACK)."""
+        if self.star_tracker_states.get(deputy_name, StarTrackerState.STOP) != StarTrackerState.STOP:
+            return "RC.receive_AlignmentError 0, 0"
+        return "RC.stop"
+
     def stop_CMalign(self, deputy_name):
         """Stop the pupil alignment process of the specified deputy"""
         if deputy_name == "Dextra":
             self.dextra_coarse_met_state = CoarseMetState.STOP
             self.cm_led.pop("DextraCoarseMet", None) # Local fix 2026-12-09
             if self.clients["DextraRobotControl"].socket.connected:
-                response = self.clients["DextraRobotControl"].socket.send_command("RC.stop")
+                response = self.clients["DextraRobotControl"].socket.send_command(self._cm_stop_command("Dextra"))
                 self.cm_moving["DextraRobotControl"] = False # Local fix 2026-12-08 (2nd review)
         elif deputy_name == "Sinistra":
             self.sinistra_coarse_met_state = CoarseMetState.STOP
             self.cm_led.pop("SinistraCoarseMet", None) # Local fix 2026-12-09
             if self.clients["SinistraRobotControl"].socket.connected:
-                response = self.clients["SinistraRobotControl"].socket.send_command("RC.stop")
+                response = self.clients["SinistraRobotControl"].socket.send_command(self._cm_stop_command("Sinistra"))
                 self.cm_moving["SinistraRobotControl"] = False # Local fix 2026-12-08 (2nd review)
         else:
             print(f"Unknown deputy name: {deputy_name}. Cannot stop alignment process. Choose Dextra or Sinistra.")
