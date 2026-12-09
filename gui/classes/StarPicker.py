@@ -29,7 +29,7 @@ try:
     from PyQt5.QtGui import QImage, QPainter, QPen, QColor, QFont
     from PyQt5.QtWidgets import (QWidget, QLabel, QPushButton, QComboBox, QHBoxLayout, QVBoxLayout,
                                  QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView,
-                                 QMessageBox, QApplication, QSizePolicy)
+                                 QMessageBox, QApplication, QSizePolicy, QCheckBox)
 except ImportError:
     print("Please install PyQt5.")
     raise UserWarning
@@ -67,6 +67,17 @@ def ask_json(ip, port, command, timeout_ms=2000):
         return json.loads(reply)
     except ValueError:
         return reply
+
+
+SIM_MINUTES = 30       # how long the simulated sky stays on (the plate solver switches it off)
+
+
+def sim_status(ps_ip, ps_port, timeout_ms=1500):
+    """PS.sim_status of one plate solver: dict, or None if it does not answer / does not know it."""
+    reply = ask_json(ps_ip, ps_port, "PS.sim_status", timeout_ms)
+    if isinstance(reply, dict) and "on" in reply:
+        return reply
+    return None
 
 
 def simbad_names(stars, radius_arcmin):
@@ -254,6 +265,17 @@ class StarPickerWindow(QWidget):
         row.addWidget(self.status, 1)
         layout.addLayout(row)
 
+        # Local fix 2026-12-09 (evening): simulated sky switch (plate solver PS.sim_sky)
+        row = QHBoxLayout()
+        self.sim_box = QCheckBox("Simulated sky (indoor dry run, %d min)" % SIM_MINUTES, self)
+        self.sim_box.clicked.connect(self.sim_clicked)
+        row.addWidget(self.sim_box)
+        self.sim_label = QLabel("", self)
+        self.sim_label.setWordWrap(True)
+        row.addWidget(self.sim_label, 1)
+        layout.addLayout(row)
+        self.robot_box.currentIndexChanged.connect(self.refresh_sim)
+
         self.info = QLabel("", self)
         self.info.setWordWrap(True)
         layout.addWidget(self.info)
@@ -292,7 +314,72 @@ class StarPickerWindow(QWidget):
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.poll)
+        self.sim_timer = QTimer(self)
+        self.sim_timer.timeout.connect(self.refresh_sim)
+        self.sim_timer.start(5000)
+        self.sim_on = False
         self._update_buttons()
+        self.refresh_sim()
+
+    # ------------------------------------------------------------------ simulated sky
+    def refresh_sim(self, *args):
+        """Show whether the chosen robot's plate solver runs a simulated sky."""
+        if not self.isVisible() and args == () and self.sim_label.text():
+            return
+        robot = str(self.robot_box.currentText())
+        if robot not in self.robots:
+            return
+        st = sim_status(*self.robots[robot]["ps"])
+        self.sim_on = bool(st and st.get("on"))
+        self.sim_available = st is not None
+        self.sim_box.blockSignals(True)
+        self.sim_box.setChecked(self.sim_on)
+        self.sim_box.setEnabled(st is not None and self.job is None)
+        self.sim_box.blockSignals(False)
+        if st is None:
+            self.sim_label.setText("(this plate solver does not offer a simulated sky, or does not answer)")
+            self.sim_label.setStyleSheet("")
+        elif self.sim_on:
+            p = st.get("pointing")
+            self.sim_label.setText("SIMULATED SKY ON for %s, %.0f min left%s. Tracking uses it, not the camera." % (
+                robot, st.get("minutes_left", 0),
+                "; simulated pointing alt %.2f, az %.2f" % (p["alt"], p["az"]) if p else ""))
+            self.sim_label.setStyleSheet("QLabel { color: #ff5050; font-weight: bold }")
+        else:
+            self.sim_label.setText("off (real camera)")
+            self.sim_label.setStyleSheet("")
+
+    def sim_clicked(self, checked):
+        robot = str(self.robot_box.currentText())
+        ps_ip, ps_port = self.robots[robot]["ps"]
+        if checked:
+            if not self._confirm(
+                    "Switch on the simulated sky?",
+                    "The %s plate solver will stop using the camera for %d minutes. It will pretend that %s "
+                    "points at a stored star field (stars of 2026-10-08, near RA 330, Dec -47) and that the "
+                    "pointing changes exactly as the robot's step counts change.\n\n"
+                    "Star tracking started from the main window then really drives the robot: the state machine, "
+                    "robot_driver and the motors are real. For a first dry run, unplug the motor power: the "
+                    "step counts still change, nothing moves.\n\n"
+                    "(For Navis the state machine still needs the star tracker camera connected, because it "
+                    "switches it to plate-solve mode; its images are not used.)\n\nSwitch it on?" % (robot, SIM_MINUTES, robot)):
+                self.refresh_sim()
+                return
+            reply = ask_json(ps_ip, ps_port, "PS.sim_sky 1,%d" % SIM_MINUTES, 4000)
+            if not isinstance(reply, dict) or not reply.get("ok"):
+                msg = reply.get("message") if isinstance(reply, dict) else reply
+                self._popup("Simulated sky not switched on", "The %s plate solver said: %s" % (robot, msg))
+                self.refresh_sim()
+                return
+            self.refresh_sim()
+            self._set_status("Simulated sky on for %s. Solving the simulated sky ..." % robot)
+            self.solve_click()
+        else:
+            reply = ask_json(ps_ip, ps_port, "PS.sim_sky 0", 4000)
+            if not isinstance(reply, dict) or not reply.get("ok"):
+                self._popup("Simulated sky", "The %s plate solver did not confirm switching it off (%r)." % (robot, reply))
+            self.refresh_sim()
+            self._set_status("Simulated sky off for %s: back to the real camera." % robot)
 
     # ------------------------------------------------------------------ helpers (patched in tests)
     def _popup(self, title, text):
@@ -316,6 +403,8 @@ class StarPickerWindow(QWidget):
         solved = bool(self.result and self.result.get("solved"))
         self.names_button.setEnabled(solved and not busy)
         self.set_button.setEnabled(solved and not busy and self.target_widget is not None)
+        if hasattr(self, "sim_box"):
+            self.sim_box.setEnabled(not busy and getattr(self, "sim_available", False))
 
     # ------------------------------------------------------------------ solving
     def solve_click(self):
@@ -326,6 +415,10 @@ class StarPickerWindow(QWidget):
         cam_ip, cam_port, cam_prefix = info["cam"]
         ps_ip, ps_port = info["ps"]
 
+        st = sim_status(ps_ip, ps_port)
+        if st and st.get("on"):  # simulated sky: the camera is not used
+            self._start_solve(robot, 2.0)
+            return
         reply = ask_json(cam_ip, cam_port, cam_prefix + ".getlatestfilename", 3000)
         if reply is None:
             self._popup("Star tracker does not answer",
@@ -338,7 +431,10 @@ class StarPickerWindow(QWidget):
             if not self.prepare_camera(robot):
                 return
             wait_s = 20.0
+        self._start_solve(robot, wait_s)
 
+    def _start_solve(self, robot, wait_s):
+        ps_ip, ps_port = self.robots[robot]["ps"]
         reply = ask_json(ps_ip, ps_port, "PS.solve_now %.1f,%d" % (wait_s, N_STARS), 3000)
         if reply is None:
             self._popup("Plate solver does not answer",
@@ -454,6 +550,9 @@ class StarPickerWindow(QWidget):
                 "was taken; reference pixel %.0f, %.0f)<br>Image %s%s; %d sources; %.2f\"/pixel; solved in %.1f s."
                 % (robot, res["ra"], res["dec"], res["alt_deg"], res["az_deg"], ref[0], ref[1], image, age_text,
                    res.get("n_sources", 0), res.get("pixscale_arcsec", float("nan")), res.get("solve_s", 0.0)))
+            if res.get("simulated"):
+                self.info.setText("<span style='color:#ff5050'><b>SIMULATED SKY</b> (stored stars, not the camera)."
+                                  "%s</span><br>" % (" " + res["note"] if res.get("note") else "") + self.info.text())
             self._set_status("Solved. Pick a star (click it in the table or on the image).")
         else:
             self.info.setText("<b>Could not solve the %s image</b> %s%s: %s<br>Lens cap off? Clouds? "

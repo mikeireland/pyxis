@@ -467,6 +467,53 @@ could only be chosen with the command-line helper `tools/night/pyxis_night.py wh
   taken 3 minutes apart (within 4 arcsec), and `PS.status` kept answering within 0.06 s during the
   solve. Not yet with the real cameras or a real sky.
 
+## 7i. Simulated sky: an indoor dry run of the star tracking from the GUI (9 December, evening)
+
+A switch in the plate solver lets the whole star-tracking chain run indoors on the real
+robots, without a sky. Files: `servers/plate_solver/sim_sky.py` (new),
+`servers/plate_solver/sim_sky/sim_sky_2026-10-08.json` (new, 535 stars),
+`run_plate_solver.py`, `gui/classes/StarPicker.py`, `gui/classes/TargetWidget.py`.
+
+- `PS.sim_sky 1[, minutes]` (default 30, at most 240) / `PS.sim_sky 0`, and `PS.sim_status`. When
+  on, the plate solver does not use the camera. At switch-on the robot is taken to point at the
+  centre of a stored star field (the stars the Navis star tracker found and solved in four images
+  of 8 October, near RA 330.4, Dec -47.3), at that field's altitude and azimuth at that moment.
+  From then on the pointing is that altitude/azimuth plus what the robot has turned since, from
+  its own step counts (`RC.status` delta_motors, with robot_driver's own steps-to-angle factors and
+  its elevation direction `el_dir`); the sky keeps turning as it really does. The tracking loop
+  sends `RC.receive_ST_angles` (target minus pointing) every 1.5 s, and `PS.solve_now` returns the
+  stored stars around the simulated pointing with a synthetic picture, so the star picker works.
+- Everything after the plate solver is real: state machine, robot_driver, Teensy and, if they have
+  power, the motors. Unplugging the motor power gives a dry run in which the step counts still
+  change and nothing moves.
+- Safety: off at every start of the plate solver; switches itself off when the time is up; refuses
+  to start if the robot controller does not answer or the stored field is below 15 degrees now.
+  Switched off while tracking in the closed loop, it sends zero offsets once (otherwise the robot
+  would keep turning on the last simulated offset until a real image is solved). While on,
+  `PS.status` has `sim_sky: true` and a fixed description saying so.
+- GUI: the star picker has a "Simulated sky (indoor dry run, 30 min)" box (with a confirmation that
+  explains it, and a red line while on; it is disabled for a plate solver that does not offer it).
+  The Target tab shows a red line, and the main window's title says SIMULATED SKY, while any plate
+  solver runs it (checked every 5 s). Navis's star tracker camera still has to be connected for
+  the state machine to start the tracking (it sends `FST.switchPlateSolve`); its images are not used.
+- Cannot test: whether the elevation direction is right (the simulated pointing uses robot_driver's
+  own `el_dir`, so it always agrees with it), the camera, the solving.
+- Tested offline (24 checks of `sim_sky.py` with a fake robot: steps-to-angle, el_dir, offsets going
+  to zero after robot_driver's blind-slew step count, the sky's drift, the projection scale, picker
+  offsets equal to tracking offsets, robot silent, time up; 9 more GUI checks), and in the shadow
+  stack on Navis (real state machine and plate solver, robot_driver on fake Teensys, test ports):
+  a 1.8 degree blind slew in azimuth ended at the target (offsets 0 at the end of the slew), the
+  closed loop then turned the right way on both axes, and switching the simulated sky off while
+  tracking stopped the robot and sent the plate solver back to the camera.
+- **What the dry run showed:** with the default tracking gains (yaw -0.02, el 0.02, no integral
+  terms) the closed loop does not keep up with the sky. Its correcting rate is gain x offset, so it
+  settles where that equals the target's motion: in the shadow run (target at altitude 73 degrees,
+  azimuth 220) the azimuth offset grew to about 1200" and the target was about 470" from the
+  pointing on the sky after 100 s. Integral terms (as used in June 2025) or a larger gain are
+  needed before the closed loop can hold a star; this can now be tried indoors. In the same run
+  the elevation stopped moving for offsets below about 150" (fake Teensy following the firmware's
+  speed formula; consistent with the firmware's coarse minimum speed noted in section 8).
+
 ## 8. Still open / not verified
 
 - Translation, levelling and +-1 degree blind slews were run on Navis and Sinistra on 8 December

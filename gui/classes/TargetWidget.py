@@ -8,6 +8,7 @@ import json
 
 try:
     from PyQt5.QtWidgets import QPushButton, QHBoxLayout, QLabel, QLineEdit
+    from PyQt5.QtCore import QTimer
 except:
     print("Please install PyQt5.")
     raise UserWarning
@@ -37,6 +38,18 @@ class TargetWidget(RawWidget):
         self.picker_button.setEnabled(bool(self.star_trackers))
         hbox.addWidget(self.picker_button)
         self.full_window.addLayout(hbox)
+        # Local fix 2026-12-09 (evening): a red line (and the main window title) while any
+        # plate solver runs a simulated sky, checked every 5 s
+        self.sim_banner = QLabel("", self)
+        self.sim_banner.setStyleSheet("QLabel {font-size: 16px; font-weight: bold; color: #ff5050}")
+        self.sim_banner.setVisible(False)
+        self.full_window.addWidget(self.sim_banner)
+        self.sim_robots_on = []
+        self._base_title = None
+        if self.star_trackers:
+            self.sim_timer = QTimer(self)
+            self.sim_timer.timeout.connect(self.check_sim_sky)
+            self.sim_timer.start(5000)
 
         self.full_window.addSpacing(30)
 
@@ -260,6 +273,23 @@ class TargetWidget(RawWidget):
         if not ok:
             return False, "Sent, but the target server now has RA %s, DEC %s." % (back.get("RA"), back.get("DEC"))
         return True, "Target set: %s, RA %.4f, Dec %.4f (altitude %.1f deg now)." % (name, float(ra), float(dec), alt)
+
+    def check_sim_sky(self):
+        """Local fix 2026-12-09 (evening): which plate solvers run a simulated sky (PS.sim_status)."""
+        from StarPicker import sim_status
+        on = []
+        for robot, info in self.star_trackers.items():
+            st = sim_status(info["ps"][0], info["ps"][1], timeout_ms=400)
+            if st and st.get("on"):
+                on.append("%s (%.0f min left)" % (robot, st.get("minutes_left", 0)))
+        self.sim_robots_on = on
+        self.sim_banner.setText("SIMULATED SKY ON: %s. Star tracking there uses stored stars, not the camera." % ", ".join(on))
+        self.sim_banner.setVisible(bool(on))
+        top = self.window()
+        if top is not None and top is not self:
+            if self._base_title is None:
+                self._base_title = top.windowTitle()
+            top.setWindowTitle(self._base_title + ("   ***  SIMULATED SKY: %s  ***" % ", ".join(r.split(" ")[0] for r in on) if on else ""))
 
     def open_star_picker(self):
         """Local fix 2026-12-09 (evening): the star picker window (one, reused)."""

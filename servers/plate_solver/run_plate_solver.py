@@ -262,6 +262,7 @@ def ps_status():
         "failed_in_a_row": ps_info["failed_in_a_row"],
         "solved": ps_info["solved"],
         "last_solved": ps_info["last_solved"],
+        "sim_sky": bool(sim_sky is not None and sim_sky.active()),  # Local fix 2026-12-09 (evening)
     }
 
 def set_ps_state(state, description=""):
@@ -343,6 +344,12 @@ def _solve_now_worker(job_id, max_wait, n_stars):
     out = {"solved": False, "requested": time.time()}
     picture = None
     try:
+        if sim_sky is not None and sim_sky.active():
+            # Local fix 2026-12-09 (evening): simulated sky - the stored stars around the simulated pointing
+            res, picture = sim_sky.solve_result(int(n_stars))
+            out.update(res)
+            raise _SimDone()
+
         import solve_now as sn  # same folder; its own main() only runs when started as a script
         deadline = time.time() + max(0.0, float(max_wait))
         while True:
@@ -362,6 +369,8 @@ def _solve_now_worker(job_id, max_wait, n_stars):
                 picture = sn.thumbnail(path)
             except Exception as error:
                 out["image_error"] = repr(error)
+    except _SimDone:
+        pass
     except Exception as error:
         out["reason"] = "error: %r" % (error,)
     out["finished"] = time.time()
@@ -370,6 +379,50 @@ def _solve_now_worker(job_id, max_wait, n_stars):
             solve_now_job["result"] = out
             solve_now_job["image"] = picture
             solve_now_job["running"] = False
+
+class _SimDone(Exception):
+    pass
+
+# Local fix 2026-12-09 (evening): simulated sky for an indoor dry run, see sim_sky.py.
+# Created in __main__ once the config is read; off at every start of the plate solver.
+sim_sky = None
+
+def _ask_own_robot(command, timeout_ms=1500):
+    """One request to this robot's controller on a fresh socket (any thread). Reply text or None."""
+    s = zmq.Context.instance().socket(zmq.REQ)
+    s.setsockopt(zmq.LINGER, 0)
+    s.RCVTIMEO = timeout_ms
+    s.SNDTIMEO = timeout_ms
+    try:
+        s.connect("tcp://%s:%s" % (config["IP"], config["robot_control_port"]))
+        s.send_string(command)
+        return s.recv_string()
+    except zmq.ZMQError:
+        return None
+    finally:
+        s.close()
+
+def ps_sim_sky(on=1, minutes=30.0):
+    """PS.sim_sky 1[, minutes] switches the simulated sky on, PS.sim_sky 0 off."""
+    if sim_sky is None:
+        return {"ok": False, "message": "simulated sky not available"}
+    if int(on):
+        result = sim_sky.enable(minutes)
+    else:
+        sim_sky.disable("switched off with PS.sim_sky 0")
+        result = {"ok": True, "message": sim_sky.note}
+    result["status"] = sim_sky.status()
+    return result
+
+def ps_sim_status():
+    if sim_sky is None:
+        return {"on": False, "note": "simulated sky not available"}
+    out = sim_sky.status()
+    if out["on"]:
+        p = sim_sky.pointing()
+        if p is not None:
+            out["pointing"] = {k: p[k] for k in ("alt", "az", "ra", "dec")}
+    return out
 
 def ps_solve_now(max_wait=10.0, n_stars=15):
     with solve_now_lock:
@@ -478,6 +531,20 @@ if __name__ == "__main__":
         ps_solve_image,
         "Small 8-bit picture (base64) of the image of the last PS.solve_now.",
     )
+    # Local fix 2026-12-09 (evening): simulated sky (indoor dry run), see sim_sky.py
+    import sim_sky as sim_sky_module
+    sim_sky = sim_sky_module.SimSky(config, _ask_own_robot)
+    plate_solver_commander.def_(
+        "PS.sim_sky",
+        ps_sim_sky,
+        "Simulated sky for an indoor dry run: PS.sim_sky 1[, minutes] on (default 30 min), PS.sim_sky 0 off.",
+    )
+    plate_solver_commander.def_(
+        "PS.sim_status",
+        ps_sim_status,
+        "Is the simulated sky on, until when, and where it says the robot points.",
+    )
+    sim_was_on = False
 
     # Make output folder (updated to unique log files - TODO: Path to logs/ ?)
     output_dir = config["output_folder"]
@@ -560,7 +627,44 @@ if __name__ == "__main__":
                 note_running(reason)
                 time.sleep(0.5)
                 continue
-    
+
+            # Local fix 2026-12-09 (evening): simulated sky (indoor dry run, see sim_sky.py).
+            # The offsets come from the simulated pointing instead of a camera image.
+            sim_now = sim_sky.active()
+            if sim_was_on and not sim_now:
+                # Switched off (or time up) while tracking: in the closed loop the robot would
+                # keep turning on the last simulated offset until a real image is solved.
+                sim_was_on = False
+                steps = sim_sky.robot_steps()
+                if steps is not None and steps[3] == 3:  # ST_SLEW_CLOSE
+                    socket_clients["robot"].request("RC.receive_ST_angles 0,0,0")
+                note_running("Simulated sky switched off: back to the camera. " + sim_sky.note)
+            sim_was_on = sim_now
+            if sim_now:
+                angles, pointing = sim_sky.offsets(target)
+                if angles is None:
+                    loop_set_state(PlateSolverState.DISCONNECTED, "Could not communicate with robot (simulated sky)")
+                    continue
+                if ps_state["state"] != PlateSolverState.RUNNING:
+                    continue
+                return_message = "RC.receive_ST_angles %s,%s,%s" % (angles[0], angles[1], angles[2])
+                message = socket_clients["robot"].request(return_message)
+                if message is None:
+                    loop_set_state(PlateSolverState.DISCONNECTED, "Could not communicate with robot")
+                    continue
+                log_data(log_file, angles)
+                log_info(log_file, "RC", message)
+                ps_info["failed_in_a_row"] = 0
+                ps_info["solved"] += 1
+                ps_info["last_solved"] = time.strftime('%Y-%m-%dT%H:%M:%S')
+                # (a fixed text: the state machine logs every change of the description)
+                note_running("SIMULATED SKY: offsets from the simulated pointing, not from the camera (PS.sim_status).")
+                print("SIMULATED SKY: pointing alt %.4f az %.4f; offsets az %+.1f\" alt %+.1f\"" % (
+                    pointing["alt"], pointing["az"], sim_sky_module.wrap180(np.degrees(angles[0])) * 3600,
+                    np.degrees(angles[1]) * 3600))
+                time.sleep(sim_sky_module.SIM_PERIOD)
+                continue
+
             # Retrieve tip/tilt offset adjustments if desired
             # Local fix 2026-12-08 (2nd review): only if switched on in the config. This request never
             # worked before (wrong command name), so tt_to_plate() has never been used: its matrix is a
