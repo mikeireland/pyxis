@@ -367,9 +367,17 @@ about twice a second). Otherwise the deputy is sent zero velocity (only if this 
 it), nothing more is sent until the positions update again, and the event log gets one `CM-Align`
 line saying so. Offline test with fake servers: `test_fsm_cm.py`, 18/18.
 
-To use Start Align: set "Frames per save" to 1 and restart the camera, press LED FLASH, check on the
-feed that both LEDs are found, then Start Align with somebody at the deputy; Stop Align ends it. The
-calibration values it steers to (`x0`, `alpha_c`, `beta`, `gamma`) have not been re-checked.
+The GUI button does the preparation itself (`gui/classes/CoarseMetCameraWidget.py`): Start Align
+restarts the camera with 1 frame per save if needed, switches the LED flash on, waits up to 8 s for a
+new measurement of both LEDs and only then asks the state machine to start. If it cannot (camera not
+connected or busy, LEDs not updating, only one LED found, state machine down or refusing), a warning
+window says what is missing, nothing is started and the settings are put back. While aligning, the tab
+prints the remaining offset every 3 s and warns once if the LED positions stop updating. Stop Align
+stops the alignment first, then puts the camera and the LED flash back as they were. Offline test:
+`test_cm_align_button.py`, 20/20. Not yet tried on the real GUI.
+
+Start Align makes the deputy move by itself: have somebody at the deputy. The calibration values it
+steers to (`x0`, `alpha_c`, `beta`, `gamma`) have not been re-checked.
 
 ## 8. Still open / not verified
 
