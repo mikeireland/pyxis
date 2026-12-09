@@ -172,6 +172,7 @@ class FSM:
         # Local fix 2026-12-08 (2nd review): whether the alignment process has given this deputy a
         # (possibly non-zero) translation that has not been stopped yet. _halt_deputy only acts then.
         self.cm_moving = {"DextraRobotControl": False, "SinistraRobotControl": False}
+        self.cm_led = {} # Local fix 2026-12-09: freshness of the LED measurement, see _cm_leds_fresh
         # Local fix 2026-12-08: deputy battery monitoring, one BatteryMonitor per robot with a
         # DeputyAux server (created in _add_client). See _process_battery.
         self.battery = {}
@@ -557,6 +558,35 @@ class FSM:
         except Exception as e:
             print(f"Could not stop the alignment translation of {deputyRC_name}: {e}")
 
+    CM_LED_STALE_S = 3.0 # s without a new LED measurement before the deputy is stopped
+
+    def _cm_leds_fresh(self, deputyMet_name, signature):
+        """Local fix 2026-12-09: is the coarse metrology measurement a new one?
+
+        The metrology server keeps answering with its last LED positions when the LEDs are not
+        flashing (LED FLASH off) or are no longer found, and the alignment loop then drove the
+        deputy at a constant velocity on a measurement that never changed: no feedback, it does
+        not stop by itself (seen on Sinistra, 2026-12-09). A live measurement differs from the
+        previous one in the last digits (sub-pixel centroids, about 2 per second), so:
+        - the first reading after start_CMalign is only a baseline, never acted on;
+        - a reading is fresh if it differs from the previous one, or the last change was less
+          than CM_LED_STALE_S ago."""
+        now = time.time()
+        rec = self.cm_led.setdefault(deputyMet_name, {"sig": None, "changed": None, "since": now, "logged": False})
+        if rec["sig"] is None:
+            rec["sig"] = signature
+            rec["since"] = now
+            return False
+        if signature != rec["sig"]:
+            rec["sig"] = signature
+            rec["changed"] = now
+            if rec["logged"]:
+                rec["logged"] = False
+                self._log_event(self.status_logs["Event"], "info", "CM-Align",
+                                f"{deputyMet_name}: LED positions are updating again, alignment continues.")
+            return True
+        return rec["changed"] is not None and (now - rec["changed"]) <= self.CM_LED_STALE_S
+
     def _is_zero(self, vec):
         return all(abs(v) < 1e-6 for v in vec.values())
     
@@ -603,6 +633,19 @@ class FSM:
                 print(f"Error parsing alignment error response: {e} (response: {response})")
                 return False
 
+            # Local fix 2026-12-09: only act on a measurement that is new (see _cm_leds_fresh).
+            if not self._cm_leds_fresh(deputyMet_name, json.dumps([alpha_1, alpha_2], sort_keys=True)):
+                self._halt_deputy(deputyMet_name)
+                rec = self.cm_led[deputyMet_name]
+                last = rec["changed"] if rec["changed"] is not None else rec["since"]
+                if not rec["logged"] and time.time() - last > self.CM_LED_STALE_S:
+                    rec["logged"] = True
+                    self._log_event(self.status_logs["Event"], "error", "CM-Align",
+                                    f"{deputyMet_name}: the LED positions are not updating (LED FLASH off, camera not in "
+                                    f"1-frame mode, or LEDs not seen). The deputy is not moved until they update.")
+                setattr(self, state_attr, CoarseMetState.AQUIRING)
+                return True
+
             if abs(v_offset) < 5 and abs(h_offset) < 5:
                 print(f"Alignment is within 5mm in {deputyMet_name}. Coarse Metrlogy state is TRACKING now.")
                 setattr(self, state_attr, CoarseMetState.TRACKING)
@@ -648,11 +691,13 @@ class FSM:
         """Stop the pupil alignment process of the specified deputy"""
         if deputy_name == "Dextra":
             self.dextra_coarse_met_state = CoarseMetState.STOP
+            self.cm_led.pop("DextraCoarseMet", None) # Local fix 2026-12-09
             if self.clients["DextraRobotControl"].socket.connected:
                 response = self.clients["DextraRobotControl"].socket.send_command("RC.stop")
                 self.cm_moving["DextraRobotControl"] = False # Local fix 2026-12-08 (2nd review)
         elif deputy_name == "Sinistra":
             self.sinistra_coarse_met_state = CoarseMetState.STOP
+            self.cm_led.pop("SinistraCoarseMet", None) # Local fix 2026-12-09
             if self.clients["SinistraRobotControl"].socket.connected:
                 response = self.clients["SinistraRobotControl"].socket.send_command("RC.stop")
                 self.cm_moving["SinistraRobotControl"] = False # Local fix 2026-12-08 (2nd review)
@@ -666,6 +711,8 @@ class FSM:
         if blocked:
             self._log_event(self.status_logs["Event"], "error", "Start-Refused", blocked)
             return blocked
+        # Local fix 2026-12-09: the first LED reading after a start is a baseline only.
+        self.cm_led.pop(f"{deputy_name}CoarseMet", None)
         if deputy_name == "Dextra":
             self.dextra_coarse_met_state = CoarseMetState.RESET
         elif deputy_name == "Sinistra":

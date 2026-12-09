@@ -350,6 +350,27 @@ control PC:
   any error. Without `--go` it only lists what is not ready. Logic tested offline with fake servers
   (12/12); **the real measurement needs stars.**
 
+## 7f. Pupil alignment (Start Align) no longer moves a deputy on a stale LED measurement (9 December)
+
+The coarse metrology server keeps answering `CM.getAlignmentError` with its last LED positions when
+the LEDs are not flashing (LED FLASH not pressed, camera not in 1-frame mode) or are no longer found.
+The alignment loop in `gui/fsm.py` did not notice: it sent the deputy the same offset on every pass,
+so the deputy translated at a constant velocity (up to 3 mm/s sideways, plus a height change) with no
+feedback and no end. Seen on Sinistra on 9 December: Start Align pressed without LED FLASH, the
+metrology values were half an hour old, and the robot moved 15 mm sideways and 6 mm down in the 5 s
+before Stop Align.
+
+Now the state machine only acts on a measurement that is new (`_cm_leds_fresh`): the first reading
+after `start_CMalign` is a baseline only, and a reading counts as fresh if it differs from the previous
+one or the last change was less than 3 s ago (live sub-pixel LED positions change in the last digits
+about twice a second). Otherwise the deputy is sent zero velocity (only if this alignment had moved
+it), nothing more is sent until the positions update again, and the event log gets one `CM-Align`
+line saying so. Offline test with fake servers: `test_fsm_cm.py`, 18/18.
+
+To use Start Align: set "Frames per save" to 1 and restart the camera, press LED FLASH, check on the
+feed that both LEDs are found, then Start Align with somebody at the deputy; Stop Align ends it. The
+calibration values it steers to (`x0`, `alpha_c`, `beta`, `gamma`) have not been re-checked.
+
 ## 8. Still open / not verified
 
 - Translation, levelling and +-1 degree blind slews were run on Navis and Sinistra on 8 December
