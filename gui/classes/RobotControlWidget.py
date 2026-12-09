@@ -387,6 +387,10 @@ class RobotControlWidget(RawWidget):
         status_layout = QHBoxLayout()
         self.status_timer = QTimer(self)
         self.status_timer.timeout.connect(self.status_button_func)
+        # Poll from the start, not only after this GUI's Start button: the robot loop may have been
+        # started by another GUI, the FSM or by hand, and the labels then stayed "NULL". When the
+        # socket is not connected status_button_func only sets the labels to "NULL".
+        self.status_timer.start(1000)
 
         # Pitch and Roll info
         hbox = QHBoxLayout()
@@ -545,7 +549,6 @@ class RobotControlWidget(RawWidget):
     """ Disconnect the robot """
     def hard_stop_button_func(self):
         self.send_to_server("RC.disconnect")
-        self.status_timer.stop()
         self.set_st_func(0)
         self.status_button_func()
         print("Sending 'Disconnect' command")
