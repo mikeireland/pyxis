@@ -66,25 +66,55 @@ class CoarseMetCameraWidget(BaseFLIRCameraWidget):
         self.align_timer = QTimer(self)
         self.align_timer.timeout.connect(self._align_watch_tick)
         self.range_restore = None
-        self.range_watch = {"sep": None, "changed": 0.0, "line": 0.0, "hold_warned": False, "fsm_warned": False}
+        self.flash_restore = None   # what the LED flash button changed, to put back when it is switched off
+        self.range_watch = {"sep": None, "changed": 0.0, "line": 0.0, "hold_warned": False, "fsm_warned": False, "recent": []}
         self.range_timer = QTimer(self)
         self.range_timer.timeout.connect(self._range_tick)
         self.range_timer.start(self.RANGE_TICK_MS)
 
     """ Function to enable the metrology loop """
     def enable_met_loop_button_func(self):
-        if self.Connect_button.isChecked():       
-            if self.enable_button.isChecked():
-                self.enable_button.setText("Disable flash")
-                self.send_to_server("CM.enableLEDs 1")
-                print("Enabling LED flash")
-            else:
-                self.enable_button.setText("LED flash")
-                self.send_to_server("CM.enableLEDs 0")
-                print("Disabling LED flash")
-        else:
-            self.enable_button.setChecked(False)
-            print("CAMERA NOT CONNECTED")
+        # Local fix 2026-12-09 (afternoon): the LED positions (and so the distance) are only right
+        # when the camera takes one frame per save, because only then is each frame exposed after
+        # the LEDs were switched. With the camera free-running, bright and dark frames get mixed,
+        # their difference is noise, and the "LEDs" are found at random places in the picture. So
+        # this button now puts the camera in 1-frame mode itself and puts it back when the flash is
+        # switched off.
+        title = "%s LED flash" % self.deputy
+        owner = "Stop Align" if self.align_button.isChecked() else ("Stop moving" if self.range_button.isChecked() else None)
+        if owner is not None:
+            self.enable_button.setChecked(True)
+            self.enable_button.setText("Disable flash")
+            self._align_message(title, "The LED flash is in use. Press %s first." % owner)
+            return
+        if not self.enable_button.isChecked():
+            restore, self.flash_restore = self.flash_restore, None
+            self._restore_after_align(restore or {"changed_flash": True})
+            print("Disabling LED flash")
+            return
+        self.enable_button.setChecked(False)   # until the camera is known to be ready
+        camstate, running, frames = self._camera_mode()
+        if not camstate:
+            self._align_message(title, "LED flash NOT switched on: the camera server on this tab does not answer.")
+            return
+        if camstate.startswith("Camera Not Connected"):
+            self._align_message(title, "LED flash NOT switched on: the camera is not connected. Press Connect on this tab first.")
+            return
+        if not running and not camstate.startswith("Camera Waiting"):
+            self._align_message(title, "LED flash NOT switched on: the camera is busy (%s). Try again in a few seconds." % camstate)
+            return
+        self.Connect_button.setChecked(True)
+        self.Connect_button.setText("Disconnect")
+        restore = {"changed_camera": False, "changed_flash": True, "running_before": running,
+                   "frames_before": frames, "frames_text_before": self.numframes_edit.text()}
+        if not (running and frames == 1):
+            self._single_frame_mode(restore, "LED flash")
+        self._cam("%s.enableLEDs 1" % self.prefix)
+        self.enable_button.setChecked(True)
+        self.enable_button.setText("Disable flash")
+        self.flash_restore = restore
+        self.range_watch.update({"sep": None, "changed": time.time(), "recent": []})
+        print("Enabling LED flash")
 
     # ------------------------------------------------------------------------------------------
     # Local fix 2026-12-09: pupil alignment (Start Align / Stop Align).
@@ -110,6 +140,27 @@ class CoarseMetCameraWidget(BaseFLIRCameraWidget):
         if not self.socket.connected or not isinstance(reply, str):
             return ""
         return reply
+
+    def _camera_mode(self):
+        """(camstate, running, frames per save); camstate is "" if the server does not answer."""
+        try:
+            camstate = json.loads(self._cam("%s.status" % self.prefix)).get("camstate", "")
+        except Exception:
+            camstate = ""
+        frames = re.search(r"Saving (\d+) frames", camstate)
+        return camstate, camstate.startswith("Camera Running"), int(frames.group(1)) if frames else 0
+
+    def _single_frame_mode(self, restore, who):
+        """Restart the camera with 1 frame per save and note it in restore."""
+        if restore["running_before"]:
+            self._cam("%s.stop" % self.prefix, slow=True)
+        self._cam("%s.start 1,%s" % (self.prefix, self.coadd_flag))
+        restore["changed_camera"] = True
+        self.numframes_edit.setText("1")
+        self.run_button.setChecked(True)
+        self.run_button.setText("Stop Camera")
+        self.response_label.append("%s: camera restarted with 1 frame per save (it was %s)."
+                                   % (who, "running with %d" % restore["frames_before"] if restore["running_before"] else "not running"))
 
     def _read_leds(self):
         """(LED1_x, LED1_y, LED2_x, LED2_y) as the metrology server has them, or None."""
@@ -139,34 +190,21 @@ class CoarseMetCameraWidget(BaseFLIRCameraWidget):
         both LEDs. Returns (ok, text, restore); restore says what was changed."""
         restore = {"changed_camera": False, "changed_flash": False, "running_before": False,
                    "frames_before": 0, "frames_text_before": self.numframes_edit.text()}
-        try:
-            camstate = json.loads(self._cam("%s.status" % self.prefix)).get("camstate", "")
-        except Exception:
-            camstate = ""
+        camstate, running, frames_now = self._camera_mode()
         if not camstate:
             return False, "The camera server on this tab does not answer. Check that the tab is green, then try again.", restore
         if camstate.startswith("Camera Not Connected"):
             return False, "The camera is not connected. Press Connect on this tab, then Start Align again.", restore
         self.Connect_button.setChecked(True)
         self.Connect_button.setText("Disconnect")
-        running = camstate.startswith("Camera Running")
         if not running and not camstate.startswith("Camera Waiting"):
             return False, "The camera is busy (%s). Wait a few seconds, then press Start Align again." % camstate, restore
-        frames = re.search(r"Saving (\d+) frames", camstate)
         restore["running_before"] = running
-        restore["frames_before"] = int(frames.group(1)) if frames else 0
+        restore["frames_before"] = frames_now
         baseline = self._read_leds()
 
         if not (running and restore["frames_before"] == 1):
-            if running:
-                self._cam("%s.stop" % self.prefix, slow=True)
-            self._cam("%s.start 1,%s" % (self.prefix, self.coadd_flag))
-            restore["changed_camera"] = True
-            self.numframes_edit.setText("1")
-            self.run_button.setChecked(True)
-            self.run_button.setText("Stop Camera")
-            self.response_label.append("Start Align: camera restarted with 1 frame per save (it was %s)."
-                                       % ("running with %d" % restore["frames_before"] if running else "not running"))
+            self._single_frame_mode(restore, "Start Align")
         # The server cannot be asked whether the flash is on, so it is always switched on here.
         restore["changed_flash"] = not self.enable_button.isChecked()
         self._cam("%s.enableLEDs 1" % self.prefix)
@@ -253,7 +291,8 @@ class CoarseMetCameraWidget(BaseFLIRCameraWidget):
     # ------------------------------------------------------------------------------------------
     # Local fix 2026-12-09: the distance to the deputy, and "Go to distance".
     #
-    # The label shows the coarse metrology range while the LED flash is on. "Go to distance"
+    # The label shows the coarse metrology range while the LED flash is on and the camera takes
+    # 1 frame per save. "Go to distance"
     # prepares the camera and the LEDs like Start Align, then asks the state machine to drive the
     # deputy along its x axis until the range equals the number in the box (fsm.py, goto_range).
     # The loop runs in the state machine; this tab only starts it, shows its progress and puts the
@@ -361,6 +400,12 @@ class CoarseMetCameraWidget(BaseFLIRCameraWidget):
         if not (self.enable_button.isChecked() and self.Connect_button.isChecked()):
             self.range_label.setText("Distance: -- (LED flash is off)")
             return
+        camstate, running, frames = self._camera_mode()
+        if camstate and not (running and frames == 1):
+            # free-running camera: the LED positions are noise (see enable_met_loop_button_func)
+            self.range_label.setText("Distance: -- (needs 1 frame per save)")
+            w["recent"] = []
+            return
         try:
             r = json.loads(self._cam("%s.getDistance" % self.prefix))
             if "d_mm" not in r:
@@ -368,8 +413,15 @@ class CoarseMetCameraWidget(BaseFLIRCameraWidget):
                 return
             if r.get("sep_px") != w["sep"]:
                 w["sep"], w["changed"] = r.get("sep_px"), now
+                if r.get("valid"):
+                    w["recent"] = (w.get("recent", []) + [r["d_mm"]])[-4:]
+            recent = w.get("recent", [])
             if not r.get("valid"):
                 self.range_label.setText("Distance: no valid pair of LEDs")
+                w["recent"] = []
+            elif len(recent) >= 3 and max(recent) > 1.2 * min(recent):
+                # real readings repeat to a millimetre or so; jumps of 20% mean the LEDs are not really found
+                self.range_label.setText("Distance: unstable (LEDs not found reliably)")
             elif now - w["changed"] > self.ALIGN_STALE_S:
                 self.range_label.setText("Distance: %.1f mm (NOT updating)" % r["d_mm"])
             else:

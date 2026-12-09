@@ -406,6 +406,18 @@ Tested offline only (simulated robot and range): `test_fsm_range.py` 17/17, `tes
 35/35. Not yet run on a robot. The Dextra metrology server must be restarted with the current build
 before it knows `CM.getDistance`.
 
+**LED flash button and distance display (9 Dec, afternoon).** The LED positions, and so the
+distance, are only right when the camera takes one frame per save: only then is every frame
+exposed after the LEDs were switched. With the camera free-running and the flash on, bright and
+dark frames get mixed, their difference is noise, and the server reports "LEDs" at random places
+in the picture (seen on Navis: distances between 0.16 m and 10 m within ten seconds, all flagged
+valid). The LED flash button now restarts the camera in 1-frame mode itself and puts it back when
+the flash is switched off; it says in a window why it could not (camera not connected, server
+silent). It is refused while Start Align or Go to distance is running, which own the flash. The
+Distance line shows no number unless the camera is in 1-frame mode, and says "unstable" when
+successive readings differ by more than 20%. Offline tests only (47 cases in the align-button
+test). Not changed: the metrology server still reports such noise as a valid LED pair.
+
 ## 8. Still open / not verified
 
 - Translation, levelling and +-1 degree blind slews were run on Navis and Sinistra on 8 December
