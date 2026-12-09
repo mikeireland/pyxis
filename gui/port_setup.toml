@@ -87,6 +87,7 @@
     offset = [0,0] # Camera x/y ROI offset (for the correct positioning of the above points)
     USB_hub = "ykush -s YK26735" #Command for YKush to locate the correct USB hub (checked on Navis 2026-12-07)
     USB_port = "2" #USB port number on the hub
+    approach_x_sign = 1 # goto_range: +1 if the deputy's +x velocity brings it closer to Navis; not verified on Dextra (same as Sinistra assumed; the FSM stops if the error grows)
     beta = 0.3 # distance ratio of d(beam injection to lower LED) on d(LEDs)
     gamma = 0 # horizontal offset between beam and LEDs
     x0 = [-52.54, 46.35] # vector of the beam injection, pointing from the coarse metrology camera (mm)
@@ -107,6 +108,7 @@
     offset = [0,0] # Camera x/y ROI offset (for the correct positioning of the above points)
     USB_hub = "ykush -s YK26735" #Command for YKush to locate the correct USB hub (checked on Navis 2026-12-07)
     USB_port = "1" #USB port number on the hub
+    approach_x_sign = 1 # goto_range: +1 if the deputy's +x velocity brings it closer to Navis; measured on Sinistra, 2026-12-08/09
     beta = 0.7 # distance ratio of d(beam injection to left LED) on d(LEDs)
     gamma = 0 # horizontal offset between beam and LEDs
     x0 = [48.66, 55.98] # vector of the beam injection, pointing from the coarse metrology camera (mm)

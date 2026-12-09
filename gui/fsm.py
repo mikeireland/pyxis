@@ -173,6 +173,7 @@ class FSM:
         # (possibly non-zero) translation that has not been stopped yet. _halt_deputy only acts then.
         self.cm_moving = {"DextraRobotControl": False, "SinistraRobotControl": False}
         self.cm_led = {} # Local fix 2026-12-09: freshness of the LED measurement, see _cm_leds_fresh
+        self.range_proc = {"Dextra": None, "Sinistra": None} # Local fix 2026-12-09: see goto_range
         # Local fix 2026-12-08: deputy battery monitoring, one BatteryMonitor per robot with a
         # DeputyAux server (created in _add_client). See _process_battery.
         self.battery = {}
@@ -282,6 +283,9 @@ class FSM:
         if getattr(self, cm_attr, CoarseMetState.STOP) != CoarseMetState.STOP:
             self.stop_CMalign(robot) # sends RC.stop
             done.append("alignment process stopped")
+        if self._range_active(robot): # Local fix 2026-12-09
+            self._range_end(robot, "FAILED", f"stopped: {reason}")
+            done.append("move to distance stopped")
         rc = self.clients.get(robot + "RobotControl")
         if rc is not None and rc.socket.connected:
             response = rc.socket.send_command("RC.stop")
@@ -711,6 +715,8 @@ class FSM:
         if blocked:
             self._log_event(self.status_logs["Event"], "error", "Start-Refused", blocked)
             return blocked
+        if self._range_active(deputy_name): # Local fix 2026-12-09: both would command the same robot
+            return f"Not started: {deputy_name} is being moved to a set distance. Stop that first."
         # Local fix 2026-12-09: the first LED reading after a start is a baseline only.
         self.cm_led.pop(f"{deputy_name}CoarseMet", None)
         if deputy_name == "Dextra":
@@ -721,10 +727,189 @@ class FSM:
             print(f"Unknown deputy name: {deputy_name}. Cannot start alignment process. Choose Dextra or Sinistra.")
         return None
 
+    # ------------------------------------------------------------------------------------------
+    # Local fix 2026-12-09: move a deputy to a chosen distance from Navis ("baseline length").
+    #
+    #   goto_range <Dextra|Sinistra> <mm>   start; answers None, or the reason it did not start
+    #   stop_range <Dextra|Sinistra>        stop it (zero velocity)
+    #   range_status                        JSON, state and numbers for both deputies
+    #
+    # Closed loop on the coarse metrology range (CM.getDistance, already scaled by range_scale):
+    # the deputy drives along its x axis at up to RANGE_VMAX mm/s, slower near the target, and is
+    # stopped inside +-RANGE_TOL_MM. It runs here rather than in the GUI so that a frozen or closed
+    # GUI cannot leave the robot driving. Like the pupil alignment it only acts on a measurement
+    # that is new (LED flash on, camera in 1-frame mode); otherwise the deputy is held still.
+    # It only changes the distance: sideways and height are the pupil alignment's job, and the
+    # two are not allowed to run together (both send the robot velocities).
+    RANGE_MIN_MM, RANGE_MAX_MM = 500.0, 2500.0   # accepted targets
+    RANGE_TOL_MM = 3.0            # done when inside this for RANGE_SETTLE new measurements
+    RANGE_SETTLE = 3
+    RANGE_VMAX, RANGE_VMIN, RANGE_GAIN = 5.0, 1.0, 0.25   # mm/s, mm/s, 1/s
+    RANGE_PERIOD = 0.25           # s between steps
+    RANGE_DIVERGE_MM = 30.0       # error grown by this much: wrong direction, stop
+    RANGE_NO_MOTION_S = 10.0      # commanded this long with under 2 mm change: stop
+    RANGE_TIMEOUT_S = 900.0
+
+    def _range_active(self, deputy):
+        p = self.range_proc.get(deputy)
+        return p is not None and p["state"] in ("MOVING", "HOLD")
+
+    def _range_send(self, deputy, vx, now=None):
+        """Send the x velocity (mm/s, already signed for the robot); repeats are sent once a second."""
+        p = self.range_proc[deputy]
+        now = time.time() if now is None else now
+        if p["v_sent"] is not None and abs(vx - p["v_sent"]) < 0.05 and now - p["t_sent"] < 1.0:
+            return
+        rc = self.clients[deputy + "RobotControl"]
+        if not rc.socket.connected:
+            return
+        rc.socket.send_command(f"RC.translate 1,{vx:.2f},0,0,0,0,0,0")
+        p["v_sent"], p["t_sent"] = vx, now
+
+    def _range_end(self, deputy, state, message):
+        p = self.range_proc[deputy]
+        p["v_sent"] = None # force the zero through
+        try:
+            self._range_send(deputy, 0.0)
+        except Exception as e:
+            message += f" (zero velocity could not be sent: {e})"
+        p["state"], p["message"], p["t_end"] = state, message, time.time()
+        self._log_event(self.status_logs["Event"], "info" if state in ("DONE", "STOPPED") else "error", "Range",
+                        f"{deputy}: move to {p['target']:.0f} mm {state}: {message}")
+
+    def goto_range(self, deputy_name, target_mm=None):
+        """Drive a deputy along its x axis until the coarse metrology range equals target_mm."""
+        if deputy_name not in self.range_proc:
+            return f"Not started: unknown deputy {deputy_name}. Choose Dextra or Sinistra."
+        try:
+            target = float(target_mm)
+        except (TypeError, ValueError):
+            return "Not started: give the distance in mm, e.g. goto_range Sinistra 1300"
+        if not (self.RANGE_MIN_MM <= target <= self.RANGE_MAX_MM):
+            return f"Not started: the distance must be between {self.RANGE_MIN_MM:.0f} and {self.RANGE_MAX_MM:.0f} mm."
+        blocked = self._battery_blocks(deputy_name) or self._motor_blocks(deputy_name)
+        if not blocked and getattr(self, deputy_name.lower() + "_coarse_met_state") != CoarseMetState.STOP:
+            blocked = f"Not started: the pupil alignment of {deputy_name} is running. Stop Align first."
+        if not blocked and self.star_tracker_states.get(deputy_name, StarTrackerState.STOP) != StarTrackerState.STOP:
+            blocked = f"Not started: the star tracker process of {deputy_name} is running. Stop it first."
+        if not blocked:
+            for name in (deputy_name + "CoarseMet", deputy_name + "RobotControl"):
+                if name not in self.clients or not self.clients[name].socket.connected:
+                    blocked = f"Not started: {name} is not connected to the state machine."
+                    break
+        if blocked:
+            self._log_event(self.status_logs["Event"], "error", "Start-Refused", blocked)
+            return blocked
+        sign = float(config['Navis'][deputy_name + 'CoarseMet'].get("approach_x_sign", 1))
+        now = time.time()
+        self.range_proc[deputy_name] = {
+            "state": "MOVING", "message": "waiting for a new distance measurement", "target": target,
+            "sign": sign, "t0": now, "t_end": None, "last_step": 0.0, "d": None, "d_start": None,
+            "err_start": None, "sig": None, "since": now, "changed": None, "in_tol": 0,
+            "v_sent": None, "t_sent": 0.0, "move_t": None, "move_d": None}
+        self._log_event(self.status_logs["Event"], "info", "Range", f"{deputy_name}: move to {target:.0f} mm started")
+        return None
+
+    def stop_range(self, deputy_name):
+        """Stop a move started with goto_range."""
+        if deputy_name in self.range_proc and self._range_active(deputy_name):
+            self._range_end(deputy_name, "STOPPED", "stopped by the user")
+        return None
+
+    def range_status(self):
+        """JSON: the state of the goto_range move of each deputy."""
+        out, now = {}, time.time()
+        for deputy, p in self.range_proc.items():
+            if p is None:
+                out[deputy] = {"state": "IDLE"}
+            else:
+                out[deputy] = {"state": p["state"], "message": p["message"], "target_mm": p["target"],
+                               "d_mm": p["d"], "error_mm": None if p["d"] is None else round(p["d"] - p["target"], 2),
+                               "start_mm": p["d_start"], "running_s": round((p["t_end"] or now) - p["t0"], 1)}
+        return json.dumps(out)
+
+    def _range_step(self, deputy, now):
+        """One step of the goto_range loop (called on every pass of _run)."""
+        p = self.range_proc.get(deputy)
+        if p is None or p["state"] not in ("MOVING", "HOLD") or now - p["last_step"] < self.RANGE_PERIOD:
+            return
+        p["last_step"] = now
+        met, rc = self.clients[deputy + "CoarseMet"], self.clients[deputy + "RobotControl"]
+        if not rc.socket.connected:
+            return self._range_end(deputy, "FAILED", "the robot controller stopped answering")
+        if now - p["t0"] > self.RANGE_TIMEOUT_S:
+            return self._range_end(deputy, "FAILED", f"not there after {self.RANGE_TIMEOUT_S:.0f} s")
+
+        d, sig, new, reply = None, None, False, None
+        if met.socket.connected:
+            reply = met.socket.send_command("CM.getDistance")
+            try:
+                r = json.loads(reply)
+                if isinstance(r, dict) and "d_mm" not in r and "error" in r:
+                    # a metrology server built before 2026-12-09 (not restarted since) has no such command
+                    return self._range_end(deputy, "FAILED", f"this metrology server has no CM.getDistance ({reply[:60]}); "
+                                           "restart it with the current build")
+                if r.get("valid") and 200.0 < float(r["d_mm"]) < 5000.0:
+                    d, sig = float(r["d_mm"]), r.get("sep_px")
+            except Exception:
+                pass
+        fresh = False
+        if d is not None:
+            if p["sig"] is None:
+                p["sig"], p["since"] = sig, now          # baseline only, as in _cm_leds_fresh
+            elif sig != p["sig"]:
+                p["sig"], p["changed"], fresh, new = sig, now, True, True
+            else:
+                fresh = p["changed"] is not None and now - p["changed"] <= self.CM_LED_STALE_S
+        if not fresh:
+            self._range_send(deputy, 0.0, now)
+            p["move_t"] = None
+            last = p["changed"] if p["changed"] is not None else p["since"]
+            if p["state"] != "HOLD" and now - last > self.CM_LED_STALE_S:
+                p["state"] = "HOLD"
+                p["message"] = ("the distance is not updating (LED flash off, camera not in 1-frame mode, or "
+                                "LEDs not seen); the deputy is held still")
+                self._log_event(self.status_logs["Event"], "error", "Range", f"{deputy}: {p['message']}")
+            return
+        if p["state"] == "HOLD":
+            p["state"] = "MOVING"
+            self._log_event(self.status_logs["Event"], "info", "Range", f"{deputy}: distance is updating again, moving on")
+
+        p["d"] = d
+        err = d - p["target"]                            # > 0: too far, go towards Navis
+        if p["d_start"] is None:
+            p["d_start"], p["err_start"] = d, abs(err)
+        if abs(err) > p["err_start"] + self.RANGE_DIVERGE_MM:
+            return self._range_end(deputy, "FAILED", f"the distance error grew from {p['err_start']:.0f} to {abs(err):.0f} mm: "
+                                   "wrong direction (approach_x_sign) or the robot is being moved by something else")
+        if abs(err) <= self.RANGE_TOL_MM:
+            self._range_send(deputy, 0.0, now)
+            p["move_t"] = None
+            p["in_tol"] += 1 if new else 0
+            p["message"] = f"inside {self.RANGE_TOL_MM:.0f} mm, checking that it stays"
+            if p["in_tol"] >= self.RANGE_SETTLE:
+                self._range_end(deputy, "DONE", f"at {d:.1f} mm (target {p['target']:.0f} mm, started at {p['d_start']:.0f} mm)")
+            return
+        p["in_tol"] = 0
+        v = max(-self.RANGE_VMAX, min(self.RANGE_VMAX, self.RANGE_GAIN * err))
+        if abs(v) < self.RANGE_VMIN:
+            v = self.RANGE_VMIN if err > 0 else -self.RANGE_VMIN
+        if p["move_t"] is None:
+            p["move_t"], p["move_d"] = now, d
+        elif now - p["move_t"] > self.RANGE_NO_MOTION_S:
+            if abs(d - p["move_d"]) < 2.0:
+                return self._range_end(deputy, "FAILED", "the robot was commanded but the distance does not change. "
+                                       "Is its control loop started (START on its Robot Control tab) and are the motors powered?")
+            p["move_t"], p["move_d"] = now, d
+        p["message"] = f"moving, {err:+.0f} mm to go"
+        self._range_send(deputy, v * p["sign"], now)
+
     def start_STprocess(self, robot):
         """Start the ST&PO process on the specified robot. Can be used to exit a STOP state."""
         print("Initiating start_STprocess for robot:", robot)
         blocked = self._battery_blocks(robot) or self._motor_blocks(robot) # Local fix 2026-12-08
+        if not blocked and robot in self.range_proc and self._range_active(robot): # Local fix 2026-12-09
+            blocked = f"Not started: {robot} is being moved to a set distance. Stop that first."
         if blocked:
             self._log_event(self.status_logs["Event"], "error", "Start-Refused", blocked)
             return blocked
@@ -940,6 +1125,17 @@ class FSM:
             # # Wait until the next clock tick.
             time.sleep(0.01)  # Sleep for a short time to avoid busy waiting
             # time.sleep(max(0, 0.5 - (time.time() - loop_start)))  # Adjust sleep time to maintain a 10Hz loop
+
+            # Local fix 2026-12-09: the goto_range moves (see goto_range). Never let them stop the loop.
+            for range_deputy in ("Dextra", "Sinistra"):
+                try:
+                    self._range_step(range_deputy, time.time())
+                except Exception as range_error:
+                    print(f"goto_range step failed for {range_deputy}: {range_error}")
+                    try:
+                        self._range_end(range_deputy, "FAILED", f"internal error: {range_error}")
+                    except Exception:
+                        self.range_proc[range_deputy] = None
 
             """Deputy Metrology Alignment Process"""
             #Based on our current state and key status items from the servers, we can decide to transition to a different state.cm

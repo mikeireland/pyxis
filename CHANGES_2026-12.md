@@ -379,6 +379,33 @@ stops the alignment first, then puts the camera and the LED flash back as they w
 Start Align makes the deputy move by itself: have somebody at the deputy. The calibration values it
 steers to (`x0`, `alpha_c`, `beta`, `gamma`) have not been re-checked.
 
+## 7g. "Go to distance": set the chief-deputy separation from the GUI (9 December)
+
+Nothing in the software could change the distance between Navis and a deputy: the pupil alignment
+only moves a deputy sideways and in height, and the Baseline box on the Target tab is only a number
+stored for the FITS header. New:
+
+- State machine (`gui/fsm.py`): `goto_range <Dextra|Sinistra> <mm>`, `stop_range <deputy>`,
+  `range_status`. A closed loop on `CM.getDistance` drives the deputy along its x axis at up to
+  5 mm/s (slower near the target, never under 1 mm/s) and stops it inside +-3 mm for three new
+  measurements. Like the pupil alignment it only acts on a measurement that is new, and holds the
+  deputy still otherwise. It stops by itself if the error grows by 30 mm (wrong direction), if the
+  distance does not change for 10 s while commanded (control loop not started, motors off), after
+  15 minutes, or on a battery / motor-current stop. Accepted targets: 500-2500 mm. It does not run
+  together with the pupil alignment or the star tracker process of the same robot.
+- `port_setup.toml`: `approach_x_sign` per coarse metrology camera (+1: the deputy's +x velocity
+  brings it closer to Navis). Measured on Sinistra; assumed for Dextra.
+- GUI, coarse metrology tabs: a "Distance" line (shown while the LED flash is on), a "Go to (mm)" box
+  and a "Go to distance" / "Stop moving" button. The button prepares the camera and the LED flash the
+  same way as Start Align, shows progress, says in a window why a move did not start or was stopped,
+  and puts the camera and LED flash back afterwards.
+- The loop runs in the state machine, not in the GUI, so a frozen or closed GUI cannot leave the
+  robot driving.
+
+Tested offline only (simulated robot and range): `test_fsm_range.py` 17/17, `test_cm_align_button.py`
+35/35. Not yet run on a robot. The Dextra metrology server must be restarted with the current build
+before it knows `CM.getDistance`.
+
 ## 8. Still open / not verified
 
 - Translation, levelling and +-1 degree blind slews were run on Navis and Sinistra on 8 December

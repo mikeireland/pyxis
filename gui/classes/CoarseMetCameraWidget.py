@@ -4,7 +4,7 @@ import json, re, time # Local fix 2026-12-09: Start Align prepares the camera an
 from BaseFLIRCameraWidget import BaseFLIRCameraWidget, FeedWindow
 
 try:
-    from PyQt5.QtWidgets import QPushButton, QHBoxLayout, QMessageBox
+    from PyQt5.QtWidgets import QPushButton, QHBoxLayout, QMessageBox, QLabel, QLineEdit
     from PyQt5.QtCore import QTimer
 except:
     print("Please install PyQt5.")
@@ -34,6 +34,23 @@ class CoarseMetCameraWidget(BaseFLIRCameraWidget):
         hbox.addWidget(self.align_button)
         self.sidePanel.addLayout(hbox)
 
+        # Local fix 2026-12-09: distance to the deputy, and "go to this distance" (see goto_range_button_func)
+        hbox = QHBoxLayout()
+        self.range_label = QLabel("Distance: -- (LED flash is off)", self)
+        hbox.addWidget(self.range_label)
+        self.sidePanel.addLayout(hbox)
+        hbox = QHBoxLayout()
+        hbox.addWidget(QLabel("Go to (mm):", self))
+        self.range_edit = QLineEdit("1300")
+        self.range_edit.setFixedWidth(80)
+        hbox.addWidget(self.range_edit)
+        self.range_button = QPushButton("Go to distance", self)
+        self.range_button.setCheckable(True)
+        self.range_button.setFixedWidth(150)
+        self.range_button.clicked.connect(self.goto_range_button_func)
+        hbox.addWidget(self.range_button)
+        self.sidePanel.addLayout(hbox)
+
         if config["name"] == "DextraCoarseMet":
             self.deputy = "Dextra"
         elif config["name"] == "SinistraCoarseMet":
@@ -48,6 +65,11 @@ class CoarseMetCameraWidget(BaseFLIRCameraWidget):
         self.align_watch = {"leds": None, "changed": 0.0, "warned": False}
         self.align_timer = QTimer(self)
         self.align_timer.timeout.connect(self._align_watch_tick)
+        self.range_restore = None
+        self.range_watch = {"sep": None, "changed": 0.0, "line": 0.0, "hold_warned": False, "fsm_warned": False}
+        self.range_timer = QTimer(self)
+        self.range_timer.timeout.connect(self._range_tick)
+        self.range_timer.start(self.RANGE_TICK_MS)
 
     """ Function to enable the metrology loop """
     def enable_met_loop_button_func(self):
@@ -228,9 +250,140 @@ class CoarseMetCameraWidget(BaseFLIRCameraWidget):
         except Exception:
             pass
 
+    # ------------------------------------------------------------------------------------------
+    # Local fix 2026-12-09: the distance to the deputy, and "Go to distance".
+    #
+    # The label shows the coarse metrology range while the LED flash is on. "Go to distance"
+    # prepares the camera and the LEDs like Start Align, then asks the state machine to drive the
+    # deputy along its x axis until the range equals the number in the box (fsm.py, goto_range).
+    # The loop runs in the state machine; this tab only starts it, shows its progress and puts the
+    # camera and LED flash back when it ends.
+    RANGE_TICK_MS = 1000
+
+    def _range_reset_button(self):
+        self.range_button.setChecked(False)
+        self.range_button.setText("Go to distance")
+
+    def _range_finish(self):
+        self._restore_after_align(self.range_restore)
+        self.range_restore = None
+        self._range_reset_button()
+
+    def goto_range_button_func(self):
+        title = "%s distance" % self.deputy
+        if self.range_button.isChecked():
+            if self.align_button.isChecked():
+                self._range_reset_button()
+                self._align_message(title, "The pupil alignment is running. Press Stop Align first, then Go to distance.")
+                return
+            target = self.read_number(self.range_edit, "The distance (mm)")
+            if target is None:
+                self._range_reset_button()
+                return
+            self.range_button.setText("Stop moving")
+            self.response_label.append("Go to %.0f mm for %s: preparing the camera and the LEDs (up to %.0f s) ..."
+                                       % (target, self.deputy, self.ALIGN_LED_WAIT + 2))
+            self.response_label.repaint()
+            ok, text, restore = self._prepare_for_align()
+            if not ok:
+                self._restore_after_align(restore)
+                self._range_reset_button()
+                self._align_message(title, "%s was NOT moved.\n\n%s" % (self.deputy, text))
+                return
+            try:
+                reply = self.fsm_socket.send_command("goto_range %s %s" % (self.deputy, target))
+                fsm_ok = self.fsm_socket.connected
+            except Exception as e:
+                reply, fsm_ok = str(e), False
+            if not fsm_ok or str(reply).strip().strip('"') not in ("None", "null", ""):
+                self._restore_after_align(restore)
+                self._range_reset_button()
+                self._align_message(title, "%s was NOT moved.\n\n%s\n\n%s" % (self.deputy,
+                    "The state machine refused:" if fsm_ok else "Error communicating with FSM server:", reply))
+                return
+            self.range_restore = restore
+            self.range_watch.update({"line": 0.0, "hold_warned": False, "fsm_warned": False})
+            self.response_label.append("%s now drives by itself to %.0f mm from Navis (forwards/backwards only). "
+                                       "Press Stop moving to end it." % (self.deputy, target))
+        else:
+            self.range_button.setText("Go to distance")
+            try:
+                reply = self.fsm_socket.send_command("stop_range %s" % self.deputy)
+                if not self.fsm_socket.connected:
+                    raise IOError(reply)
+                self.response_label.append("Move stopped.")
+            except Exception as e:
+                self._align_message(title, "Stop moving could NOT reach the state machine for %s:\n\n%s\n\n"
+                                    "If the deputy is still moving, press STOP on its Robot Control tab." % (self.deputy, e))
+            self._restore_after_align(self.range_restore)
+            self.range_restore = None
+
+    def _range_tick(self):
+        """Once a second: progress of a running move, else the current distance while the flash is on."""
+        w, now = self.range_watch, time.time()
+        if self.range_button.isChecked():
+            try:
+                reply = self.fsm_socket.send_command("range_status")
+                if not self.fsm_socket.connected:
+                    raise IOError(reply)
+                s = json.loads(reply)[self.deputy]
+            except Exception as e:
+                if not w["fsm_warned"]:
+                    w["fsm_warned"] = True
+                    self._align_message("%s distance" % self.deputy, "The state machine does not answer (%s).\n\nIf %s is "
+                                        "still moving, press STOP on its Robot Control tab." % (e, self.deputy))
+                return
+            w["fsm_warned"] = False
+            d, state, msg = s.get("d_mm"), s.get("state"), s.get("message", "")
+            if d is not None:
+                self.range_label.setText("Distance: %.1f mm  (target %.0f, %+.0f to go)" % (d, s["target_mm"], s["target_mm"] - d))
+            if state == "DONE":
+                self.response_label.append("%s arrived: %s." % (self.deputy, msg))
+                self._range_finish()
+            elif state == "FAILED":
+                self._range_finish()
+                self._align_message("%s distance" % self.deputy, "The move of %s was stopped by the state machine:\n\n%s" % (self.deputy, msg))
+            elif state in ("IDLE", "STOPPED"):
+                self.response_label.append("The move of %s is no longer running in the state machine (%s)." % (self.deputy, state))
+                self._range_finish()
+            elif state == "HOLD":
+                if not w["hold_warned"]:
+                    w["hold_warned"] = True
+                    self._align_message("%s distance" % self.deputy, "%s is held still: %s.\n\nCheck that the camera is running with "
+                                        "1 frame per save, that LED flash is on and both LEDs are in the picture. "
+                                        "Or press Stop moving." % (self.deputy, msg))
+            else:
+                w["hold_warned"] = False
+                if now - w["line"] > 3.0:
+                    w["line"] = now
+                    self.response_label.append("%s: %s" % (self.deputy, msg))
+            return
+        if not (self.enable_button.isChecked() and self.Connect_button.isChecked()):
+            self.range_label.setText("Distance: -- (LED flash is off)")
+            return
+        try:
+            r = json.loads(self._cam("%s.getDistance" % self.prefix))
+            if "d_mm" not in r:
+                self.range_label.setText("Distance: not available from this server")
+                return
+            if r.get("sep_px") != w["sep"]:
+                w["sep"], w["changed"] = r.get("sep_px"), now
+            if not r.get("valid"):
+                self.range_label.setText("Distance: no valid pair of LEDs")
+            elif now - w["changed"] > self.ALIGN_STALE_S:
+                self.range_label.setText("Distance: %.1f mm (NOT updating)" % r["d_mm"])
+            else:
+                self.range_label.setText("Distance: %.1f mm" % r["d_mm"])
+        except Exception:
+            self.range_label.setText("Distance: -- (no answer)")
+
     """ Function to start the pupil alignment loop """
     def pupil_align_loop_button_func(self):
         title = "%s pupil alignment" % self.deputy
+        if self.align_button.isChecked() and self.range_button.isChecked():
+            self._align_reset_button()
+            self._align_message(title, "%s is being moved to a set distance. Press Stop moving first, then Start Align." % self.deputy)
+            return
         if self.align_button.isChecked():
             self.align_button.setText("Stop Align")
             self.response_label.append("Start Align for %s: preparing the camera and the LEDs (up to %.0f s) ..."
