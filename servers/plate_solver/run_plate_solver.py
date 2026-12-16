@@ -296,6 +296,8 @@ def set_ps_state(state, description=""):
     if ps_state["state"] == PlateSolverState.RUNNING:
         ps_info["solved"] = 0
         ps_info["last_image"] = None
+        comm_lost.clear()
+        last_target["radec"] = None
 
 def note_running(description):
     """
@@ -319,6 +321,27 @@ def loop_set_state(state, description):
     """
     if ps_state["state"] == PlateSolverState.RUNNING:
         set_ps_state(state, description)
+
+# 2026-12-17: one request without an answer (1 s) to the target, camera or robot server used to set
+# DISCONNECTED, which stops the plate solver for good and made the state machine stop the robot as well.
+# Now it stays RUNNING and asks again; DISCONNECTED only after comm_patience_s (config, default 20 s)
+# without an answer. The robot goes on turning with the sky meanwhile (robot_driver of 16 December).
+comm_lost = {}  # server -> time of the first request in a row without an answer
+
+def comm_failed(server, description, config):
+    t0 = comm_lost.setdefault(server, time.monotonic())
+    waited = time.monotonic() - t0
+    if waited > float(config.get("comm_patience_s", 20.0)):
+        comm_lost.clear()
+        loop_set_state(PlateSolverState.DISCONNECTED, description)
+    else:
+        note_running(description + "; asking again.")
+        time.sleep(0.2)
+
+def comm_ok(server):
+    comm_lost.pop(server, None)
+
+last_target = {"radec": None}  # last usable target since the plate solver was set RUNNING
 
 def check_target(target, config):
     """
@@ -627,18 +650,26 @@ if __name__ == "__main__":
         if ps_state["state"] == PlateSolverState.RUNNING:            
             #Get target coordinates
             message = socket_clients["target"].request("TS.getCoordinates")
+            # 2026-12-17: while tracking, a target server that does not answer, or that was restarted and lost
+            # the target (0, 0), does not end it: go on with the last target. A new target is taken as before.
+            target_note = ""
             if message is None:
-                loop_set_state(PlateSolverState.DISCONNECTED, "Could not communicate with target server")
-                continue
-            log_info(log_file, "TS", message)
-            #print("Received target server message: %s" % message )
-    
-            try:
-                result = json.loads(message)
-                target = (float(result["RA"]),float(result["DEC"]))
-            except:
-                loop_set_state(PlateSolverState.ERROR, "Bad target format")
-                continue # Local fix 2026-12-07 (night): there is no target to work with
+                if last_target["radec"] is None:
+                    comm_failed("target", "Could not communicate with target server", config)
+                    continue
+                target, target_note = last_target["radec"], " (the target server does not answer: still the last target)"
+            else:
+                comm_ok("target")
+                log_info(log_file, "TS", message)
+                #print("Received target server message: %s" % message )
+                try:
+                    result = json.loads(message)
+                    target = (float(result["RA"]),float(result["DEC"]))
+                except:
+                    loop_set_state(PlateSolverState.ERROR, "Bad target format")
+                    continue # Local fix 2026-12-07 (night): there is no target to work with
+                if target == (0.0, 0.0) and last_target["radec"] is not None:
+                    target, target_note = last_target["radec"], " (the target server has lost the target: still the last one, set it again)"
 
             # Local fix 2026-12-07 (night): no offsets for a target that is not set or below the
             # altitude limit. (Original TODO: "Invalid target check (elevation < 45 degrees)";
@@ -648,6 +679,7 @@ if __name__ == "__main__":
                 note_running(reason)
                 time.sleep(0.5)
                 continue
+            last_target["radec"] = target
 
             # Local fix 2026-12-09 (evening): simulated sky (indoor dry run, see sim_sky.py).
             # The offsets come from the simulated pointing instead of a camera image.
@@ -668,15 +700,16 @@ if __name__ == "__main__":
                     continue
                 angles, pointing = sim_sky.offsets(target, ref_offset=offset)
                 if angles is None:
-                    loop_set_state(PlateSolverState.DISCONNECTED, "Could not communicate with robot (simulated sky)")
+                    comm_failed("robot", "Could not communicate with robot (simulated sky)", config)
                     continue
                 if ps_state["state"] != PlateSolverState.RUNNING:
                     continue
                 return_message = "RC.receive_ST_angles %s,%s,%s" % (angles[0], angles[1], angles[2])
                 message = socket_clients["robot"].request(return_message)
                 if message is None:
-                    loop_set_state(PlateSolverState.DISCONNECTED, "Could not communicate with robot")
+                    comm_failed("robot", "Could not communicate with robot", config)
                     continue
+                comm_ok("robot")
                 log_data(log_file, angles)
                 log_info(log_file, "RC", message)
                 ps_info["failed_in_a_row"] = 0
@@ -686,7 +719,7 @@ if __name__ == "__main__":
                                   sim_sky.project(target[0], target[1], pointing), pointing["t"],
                                   sim_sky.altitude(target, pointing["t"]))
                 # (a fixed text: the state machine logs every change of the description)
-                note_running("SIMULATED SKY: offsets from the simulated pointing, not from the camera (PS.sim_status).")
+                note_running("SIMULATED SKY: offsets from the simulated pointing, not from the camera (PS.sim_status)." + target_note)
                 print("SIMULATED SKY: pointing alt %.4f az %.4f; offsets az %+.1f\" alt %+.1f\"" % (
                     pointing["alt"], pointing["az"], sim_sky_module.wrap180(np.degrees(angles[0])) * 3600,
                     np.degrees(angles[1]) * 3600))
@@ -730,8 +763,9 @@ if __name__ == "__main__":
             message = socket_clients["camera"].request(config["camera_port_name"]+".getlatestfilename")
             if message is None:
                 camera = config["camera_port_name"]
-                loop_set_state(PlateSolverState.DISCONNECTED, f"Could not communicate with {camera} camera server")
+                comm_failed("camera", f"Could not communicate with {camera} camera server", config)
                 continue
+            comm_ok("camera")
             log_info(log_file, config["camera_port_name"], message.strip('\"'))
             #print("Received camera message: %s" % message.strip('\"') )
     
@@ -766,7 +800,7 @@ if __name__ == "__main__":
                 offset = (offset[0] + moved[0], offset[1] + moved[1])
                 # Local fix 2026-12-07 (night): keep the "cannot solve" text while images keep failing
                 if ps_info["failed_in_a_row"] == 0:
-                    note_running("Filename Exists. Running solver")
+                    note_running("Filename Exists. Running solver" + target_note)
 
                 #run image
                 # Local fix 2026-12-07 (night): an image that cannot be read (e.g. still being
@@ -787,7 +821,7 @@ if __name__ == "__main__":
                     ps_info["failed_in_a_row"] = 0
                     ps_info["solved"] += 1
                     ps_info["last_solved"] = time.strftime('%Y-%m-%dT%H:%M:%S')
-                    note_running("Filename Exists. Running solver")
+                    note_running("Filename Exists. Running solver" + target_note)
 
                     # WORK ON ANGLES -> return_message
                     return_message = "RC.receive_ST_angles %s,%s,%s"%(angles[0],angles[1],angles[2]) #angles
@@ -801,8 +835,9 @@ if __name__ == "__main__":
                     print("Delta Azimuth: {:.2f}, Delta Altitude: {:.2f}, Position Angle: {:.2f} in radians".format(angles[0], angles[1], angles[2]))
                     message = socket_clients["robot"].request(return_message)
                     if message is None:
-                        loop_set_state(PlateSolverState.DISCONNECTED, "Could not communicate with robot")
+                        comm_failed("robot", "Could not communicate with robot", config)
                     else:
+                        comm_ok("robot")
                         log_data(log_file, angles)
                         log_info(log_file, "RC", message)
                 else:

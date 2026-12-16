@@ -111,6 +111,9 @@ ST_SERVER_STATE = {
     5: StarTrackerState.SOFT_RESET,
 }
 
+# The robot turns by itself in these, on what the plate solver last sent (2026-12-17)
+ST_MOVING_STATES = (StarTrackerState.SLEW_BLIND, StarTrackerState.SLEW_CLOSE, StarTrackerState.CENTROIDING)
+
 # Human readable states
 # RC GSS and RC ST state names are in classes/robot_states.py (shared with the GUI)
 # PS states - copied from run_plate_solver.py, PlateSolverState
@@ -169,6 +172,12 @@ class FSM:
         # Local fix 2026-12-09: whether the tracking gains have been sent to the robot controller
         # since this robot last entered SLEW_CLOSE. See _send_track_gains.
         self.st_gains_sent = {"Navis": False, "Dextra": False, "Sinistra": False}
+        # 2026-12-17: riding out short gaps while a robot tracks, see _st_gap
+        self.st_gap_since = {"Navis": None, "Dextra": None, "Sinistra": None}
+        self.st_ps_since = {"Navis": None, "Dextra": None, "Sinistra": None}
+        self.st_ps_sent = {"Navis": 0.0, "Dextra": 0.0, "Sinistra": 0.0}
+        self.st_off_since = {"Navis": None, "Dextra": None, "Sinistra": None}
+        self.st_stop_pending = {} # robot -> time of the stop that has not been confirmed, see stop_STprocess
         # Local fix 2026-12-08 (2nd review): whether the alignment process has given this deputy a
         # (possibly non-zero) translation that has not been stopped yet. _halt_deputy only acts then.
         self.cm_moving = {"DextraRobotControl": False, "SinistraRobotControl": False}
@@ -340,7 +349,9 @@ class FSM:
             elif client.prefix == "PS":
                 # Update the FSM state based on the plate solver status
                 server_state = status.get("state", 0)
-                if server_state == 2 or server_state == 3: # Plate Solver process error or disconnection
+                if self.star_tracker_states[robot] in ST_MOVING_STATES:
+                    pass # 2026-12-17: the robot goes on by itself for a while, see _st_keep_plate_solver
+                elif server_state == 2 or server_state == 3: # Plate Solver process error or disconnection
                     self.star_tracker_states[robot] = StarTrackerState.SOFT_RESET
                     self._log_fsm_status(logfile_path, robot, "ST", self.star_tracker_states[robot], "Error / Disconnect in PS server")
             elif client.prefix == "FST":
@@ -823,6 +834,10 @@ class FSM:
                 if name not in self.clients or not self.clients[name].socket.connected:
                     blocked = f"Not started: {name} is not connected to the state machine."
                     break
+        # 2026-12-17: RC.translate ends star tracking. Ask the robot itself: on 9 December tracking had been
+        # started by hand and this state machine thought it was stopped (the same as for Stop Align).
+        if not blocked and self._rc_tracking(deputy_name):
+            blocked = f"Not started: {deputy_name} is tracking a star (ROBOT_TRACK). Stop that first."
         if blocked:
             self._log_event(self.status_logs["Event"], "error", "Start-Refused", blocked)
             return blocked
@@ -941,6 +956,8 @@ class FSM:
             return blocked
         if robot in ["Navis", "Dextra", "Sinistra"]:
             logfile_path = self.status_logs[robot]
+            self.st_stop_pending.pop(robot, None) # 2026-12-17: an old, unconfirmed stop must not stop this one
+            self.st_gap_since[robot] = self.st_ps_since[robot] = self.st_off_since[robot] = None
             self.star_tracker_states[robot] = StarTrackerState.SOFT_RESET
             self._log_fsm_status(logfile_path, robot, "ST", self.star_tracker_states[robot], f"Start {robot}")
         else:
@@ -995,6 +1012,109 @@ class FSM:
         self._log_event(self.status_logs["Event"], "error" if note else "info", "ST-Gains",
                         f"{robot}: entered SLEW_CLOSE, sent {command} (reply {response!r}).{note}")
 
+    # ------------------------------------------------------------------------------------------
+    # 2026-12-17: a robot that tracks no longer stops because of one missing reply.
+    #
+    # One status request without an answer within 1 s (a camera that is reconnecting, the network
+    # outdoors, a plate solver that waited for another server) used to send every robot through
+    # SOFT_RESET: RC.stop, gains zero, plate solver and camera started again. That also ended the
+    # fibre search and the lock on the fibre. The robot controller of 16 December goes on turning with
+    # the sky by itself for up to 120 s without new offsets, so a gap is now ridden out:
+    #  - a server of a tracking robot that does not answer is asked again every ST_RETRY_S; only after
+    #    ST_PATIENCE_S is there a SOFT_RESET, as before;
+    #  - a plate solver that stopped (restarted, gave up on another server) is started again without
+    #    touching the robot;
+    #  - a robot that somebody else stopped (RC.stop, its Robot Control tab, robot_driver restarted) is
+    #    reported and the process goes to STOP. It used to show SLEW_CLOSE for ever. Nothing is sent to
+    #    the robot and it is not started again: whoever stopped it wanted it to stop.
+    ST_PATIENCE_S = 30.0
+    ST_RETRY_S = 2.0
+    ST_OFF_S = 3.0
+
+    def _rc_tracking(self, robot):
+        """True if this robot's controller itself says it is in ROBOT_TRACK; False if not or no usable answer."""
+        try:
+            return json.loads(self.clients[robot + "RobotControl"].socket.send_command("RC.status")).get("loop_status") == 4
+        except Exception:
+            return False
+
+    def _st_gap(self, robot, names, now):
+        """Not all servers of a running process are connected: True = wait, False = give up (SOFT_RESET)."""
+        since = self.st_gap_since[robot]
+        missing = ", ".join(n for n in names if not self.clients[n].socket.connected)
+        if since is None:
+            since = self.st_gap_since[robot] = now
+            self._log_event(self.status_logs["Event"], "error", "ST-Gap",
+                            f"{robot}: no answer from {missing}; the robot goes on tracking, asking again for {self.ST_PATIENCE_S:.0f} s")
+        if now - since <= self.ST_PATIENCE_S:
+            return True
+        self._log_event(self.status_logs["Event"], "error", "ST-Gap", f"{robot}: still no answer from {missing}: starting over")
+        self.st_gap_since[robot] = None
+        return False
+
+    def _st_keep_plate_solver(self, robot, now):
+        """While the robot moves by itself: start the plate solver again if it is not RUNNING. False = give up."""
+        client = self.clients[robot + "PlateSolver"]
+        state = client.status.get("state", 1) if isinstance(client.status, dict) else 1
+        if state == 1:
+            self.st_ps_since[robot] = None
+            return True
+        if self.st_ps_since[robot] is None:
+            self.st_ps_since[robot] = now
+        if now - self.st_ps_since[robot] > self.ST_PATIENCE_S:
+            self.st_ps_since[robot] = None
+            return False
+        # only on a status read after the last command
+        if client.last_check_time > self.st_ps_sent[robot] and now - self.st_ps_sent[robot] > self.ST_RETRY_S:
+            self._log_event(self.status_logs["Event"], "error", "ST-Gap",
+                            f"{robot}: the plate solver is {PS_states.get(state, state)} "
+                            f"({client.status.get('description', '')}); starting it again")
+            client.socket.send_command(f"PS.set_ps_st 1, {json.dumps('RUNNING Plate Solver again due to FSM')}")
+            self.st_ps_sent[robot] = time.time()
+        return True
+
+    def _st_robot_off(self, robot, now):
+        """True once the robot controller has said for ST_OFF_S that it is not tracking, while we think it is."""
+        status = self.clients[robot + "RobotControl"].status
+        if not isinstance(status, dict) or "loop_status" not in status:
+            return False
+        if status["loop_status"] == 4 and status.get("st_status", 0) >= 1:
+            self.st_off_since[robot] = None
+            return False
+        if self.st_off_since[robot] is None:
+            self.st_off_since[robot] = now
+        return now - self.st_off_since[robot] > self.ST_OFF_S
+
+    def _st_confirm_stop(self, robot, now):
+        """Repeat the stop until the robot controller says it is not in ROBOT_TRACK (see stop_STprocess)."""
+        p = self.st_stop_pending[robot]
+        if now - p["t"] < p["wait"]:
+            return
+        rc = self.clients[robot + "RobotControl"]
+        if not rc.socket.connected:
+            rc.socket.send_command("", rcvtimeo=300) # reconnect now, do not wait for the next status check
+            if rc.socket.connected:
+                rc.socket.client.RCVTIMEO = rc.socket.TIMEOUT
+        if rc.socket.connected:
+            try:
+                tracking = json.loads(rc.socket.send_command("RC.status")).get("loop_status") == 4
+            except Exception:
+                tracking = True
+            if not tracking:
+                del self.st_stop_pending[robot]
+                return
+            rc.socket.send_command("RC.stop")
+            rc.socket.send_command("RC.set_st 0")
+        p["n"] += 1
+        p["t"], p["wait"] = time.time(), 1.0
+        if p["n"] in (1, 5):
+            self._log_event(self.status_logs["Event"], "error", "ST-Stop",
+                            f"{robot}: the stop was not confirmed by its robot controller, sending it again ({p['n']})")
+        if p["n"] >= 30:
+            self._log_event(self.status_logs["Event"], "error", "ST-Stop",
+                            f"{robot}: NOT CONFIRMED STOPPED after 30 tries. If it still turns, switch its motor power off.")
+            del self.st_stop_pending[robot]
+
     def stop_STprocess(self, robot):
         """Stop the ST&PO process on the specified robot"""
         if robot in ["Navis", "Dextra", "Sinistra"]:
@@ -1013,6 +1133,10 @@ class FSM:
         if self.clients[PS_name].socket.connected:
             description = "IDLE Plate Solver due to FSM STOP"
             response = self.clients[PS_name].socket.send_command(f"PS.set_ps_st 0, {json.dumps(description)}") # Plate Solver to IDLE
+        # 2026-12-17: a lost RC.stop used to leave the robot tracking with the process shown as STOP
+        rc = self.clients[RC_name]
+        if rc.socket.connected or (isinstance(rc.status, dict) and rc.status.get("loop_status") == 4):
+            self.st_stop_pending[robot] = {"t": time.time(), "wait": 0.3, "n": 0}
 
     def _test_logs(self):
         """
@@ -1130,7 +1254,8 @@ class FSM:
                         else:
                             client.isalive = False
                             self._log_event(self.status_logs["Event"], "error", "Proc-Err", f"Server {client_name} is not responding with status, marking as dead after {client.nerrors} errors.")
-                    elif not dead_probe_done and now - getattr(client, "last_dead_probe", 0) > dead_retry_interval:
+                    elif not dead_probe_done and now - getattr(client, "last_dead_probe", 0) > (
+                            self.ST_RETRY_S if self.st_gap_since.get(client.robot) is not None else dead_retry_interval): # 2026-12-17
                         # Probe a dead client again (local fix 2026-12-07, see above).
                         dead_probe_done = True
                         client.last_dead_probe = now
@@ -1253,11 +1378,38 @@ class FSM:
                 ST_state  = self.star_tracker_states.get(robot, StarTrackerState.STOP)
                 # Relevant robot control and camera must be connected
                 # The STOP state would be typically externally triggered by the user.
+                if robot in self.st_stop_pending and ST_state == StarTrackerState.STOP: # 2026-12-17
+                    self._st_confirm_stop(robot, time.time())
                 if ST_state != StarTrackerState.STOP:
                     # If not any server connected, we must RESET the connection.
                     if not self.clients[RC_name].socket.connected or not self.clients[ST_camera].socket.connected or not self.clients[PS_name].socket.connected:
+                        # 2026-12-17: not at once if the robot is turning by itself, see _st_gap
+                        if ST_state in ST_MOVING_STATES and self._st_gap(robot, (RC_name, ST_camera, PS_name), time.time()):
+                            time.sleep(0.05)
+                            continue
                         self.star_tracker_states[robot] = StarTrackerState.SOFT_RESET
                         self._log_fsm_status(logfile_path, robot,"ST", self.star_tracker_states[robot], "FSM-Server Disconnection")
+                    elif self.st_gap_since[robot] is not None:
+                        self._log_event(self.status_logs["Event"], "info", "ST-Gap", f"{robot}: all servers answer again after "
+                                        f"{time.time() - self.st_gap_since[robot]:.1f} s")
+                        self.st_gap_since[robot] = None
+                    if ST_state in ST_MOVING_STATES and self.star_tracker_states[robot] == ST_state: # 2026-12-17
+                        if self._st_robot_off(robot, time.time()):
+                            self.st_off_since[robot] = None
+                            self.star_tracker_states[robot] = ST_state = StarTrackerState.STOP
+                            self.st_gains_sent[robot] = False
+                            rc_status = self.clients[RC_name].status
+                            self._log_fsm_status(logfile_path, robot, "ST", ST_state, "The robot is no longer tracking")
+                            self._log_event(self.status_logs["Event"], "error", "ST-Off",
+                                            f"{robot}: its controller is no longer tracking ({state_name(RC_GSS_STATES, rc_status.get('loop_status', 1))}, "
+                                            f"{state_name(RC_ST_STATES, rc_status.get('st_status', 0))}) although nobody asked this state machine to stop. "
+                                            "Process set to STOP; start it again to go on.")
+                            self.clients[PS_name].socket.send_command(f"PS.set_ps_st 0, {json.dumps('IDLE: the robot is no longer tracking')}")
+                            time.sleep(0.05)
+                            continue
+                        if ST_state != StarTrackerState.CENTROIDING and not self._st_keep_plate_solver(robot, time.time()):
+                            self.star_tracker_states[robot] = ST_state = StarTrackerState.SOFT_RESET
+                            self._log_fsm_status(logfile_path, robot, "ST", ST_state, "Plate solver does not stay RUNNING")
                     
                     # Local fix 2026-12-07 (night): forget what was sent once we leave READY_TO_SLEW.
                     if ST_state != StarTrackerState.READY_TO_SLEW:
