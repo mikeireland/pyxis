@@ -21,6 +21,7 @@ one), which must provide:
 and may provide:
     fine_lock() -> {"on": bool, ...} or None: the tip/tilt piezos are keeping the spot on the target. frame()
                   must then give where the spot would be with the piezos in the middle of their range.
+    target()   -> FI pixel of the fibre now, or None: it may change while the star is held (fibre_scan.py)
 """
 import math
 import numpy as np
@@ -109,6 +110,7 @@ class Search(object):
         self.hold_error = None # FI pixels from the target (x, y), smoothed, while holding
         self.hold_since = None
         self.corrections = 0
+        self.t_spot = -1e9     # when the spot was last seen
 
     # ---------------------------------------------------------------- small steps
     def _set(self, state, note=""):
@@ -135,6 +137,8 @@ class Search(object):
                 if math.hypot(d["x"] - rx, d["y"] - ry) < 12:
                     d = dict(d, found=False, why="known ghost")
                     break
+        if d["found"]:
+            self.t_spot = t
         return t, d
 
     def _wait_healthy(self):
@@ -378,6 +382,11 @@ class Search(object):
         self.hold_since = self.io.now()
         while True:
             self._set("HOLDING", "keeping the star on the target pixel")
+            new = getattr(self.io, "target", lambda: None)()
+            if new is not None and math.hypot(new[0] - target[0], new[1] - target[1]) > 0.05:
+                self.io.log("the target pixel is now (%.1f, %.1f), it was (%.1f, %.1f)" % (tuple(new) + tuple(target)))
+                target = np.array(new, float)
+                self.c["target"] = [float(v) for v in new]
             t_before = self.io.now()
             self._wait_healthy()
             t_seen += self.io.now() - t_before          # time spent waiting does not count as lost

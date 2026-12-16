@@ -13,6 +13,7 @@ navis_robot         = "192.168.1.3:4100"
 fi_camera           = "192.168.1.3:4105"
 coarse_met          = "192.168.1.3:4104"     # the one that looks at Sinistra
 chief_aux           = "192.168.1.3:4101"     # tip/tilt piezos
+science_camera      = "192.168.1.3:4106"     # only for FS.fibre
 
 [centre]
 # Star tracker pixel to start from = pixel + slope * (90 deg - altitude of the target).
@@ -27,7 +28,7 @@ step_px = 5.0                   # star tracker pixels between points: 71" on the
 rings = 4                       # 4: +-4.7', 81 points; 8: +-9.5', 289 points; 13: +-15.4', 729 points
 max_rings = 13
 hold = true                     # after finding the star keep it on the target pixel until FS.stop
-target = [633.0, 632.0]         # FI pixel of the fibre (full sensor), as in NavisFiberInjection.toml
+target = [633.0, 632.0]         # FI pixel of the fibre, only used if the FI server does not tell its own target
 
 [piezo]                         # Sinistra's tip/tilt piezos, which move the spot on the FI camera
 centre_V = 44.0                 # middle of their range (-12 to 100 V)
@@ -35,6 +36,19 @@ centre_V = 44.0                 # middle of their range (-12 to 100 V)
 # jumps of the spot in the log of 10 October 2023, 0.78 times what the servo assumes. It only has to be
 # roughly right: the turning of the robot it leads to is checked again every few seconds.
 px_per_V = [[0.24, 0.56], [-0.55, 0.19]]
+
+[fibre]                         # FS.fibre: find the pixel of the fibre with the science camera, see fibre_scan.py
+science_folder = "../science_camera"   # where its server runs; the file names it gives are relative to that
+# Window on the sensor (x, y, width, height). In 2023 the spectra were at x 975-1066, y 976-1041, somewhere else
+# after every realignment.
+window = [940, 940, 200, 160]
+exposure_ms = 50.0              # 3 ms is the setting for fringes; a star through the fibre is faint
+frames = 10                     # images per place
+
+    [fibre.scan]
+    radius_px = 6.0             # FI pixels around the present target (1 pixel = 0.67" on the sky)
+    step_px = 1.5               # the fibre takes in about 2 pixels
+    snr_min = 7.0
 
 [detect]                        # see star_detect.py
 field = [584, 837, 520, 737]    # part of the FI sensor that light from Sinistra reaches: x0, x1, y0, y1

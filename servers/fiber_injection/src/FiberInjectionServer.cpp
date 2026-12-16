@@ -679,6 +679,38 @@ struct FiberInjection: FLIRCameraServer{
     }
     
     /*
+    2026-12-17: put the target of one deputy on a given pixel, also while the tip/tilt servo runs (it then moves
+    the star there). Used by the search for the fibre's exact pixel (servers/fi_search/fibre_scan.py). Only until
+    the server is restarted: the config file is not changed.
+    Inputs:
+        index - 1 for Dextra, 2 for Sinistra
+        x, y - full-sensor pixels
+    Output:
+        returns status message
+    */
+    string setTargetTo(int index, double x, double y){
+        if (index != 1 && index != 2) return "Target NOT changed: index must be 1 (Dextra) or 2 (Sinistra)";
+        if (!(x >= 20.0 && x <= GLOB_WIDTH_MAX - 20.0 && y >= 20.0 && y <= GLOB_HEIGHT_MAX - 20.0))
+            return "Target NOT changed: not on the sensor";
+        injection_centroids &c = (index == 1) ? GLOB_FI_DEXTRA_CENTROIDS : GLOB_FI_SINISTRA_CENTROIDS;
+        pthread_mutex_lock(&GLOB_FI_FLAG_LOCK);
+        const centroid old = c.target_pos;
+        // The servo reads a window around the target it was switched on with: stay well inside it
+        const bool servo = (GLOB_FI_TIPTILTSERVO_FLAG & index) != 0;
+        const double margin = 30.0;
+        const bool inside = x - GLOB_CONFIG_PARAMS.offsetX > margin && y - GLOB_CONFIG_PARAMS.offsetY > margin
+                         && GLOB_CONFIG_PARAMS.offsetX + GLOB_CONFIG_PARAMS.width - x > margin
+                         && GLOB_CONFIG_PARAMS.offsetY + GLOB_CONFIG_PARAMS.height - y > margin;
+        if (!servo || inside){
+            c.target_pos.x = x;
+            c.target_pos.y = y;
+        }
+        pthread_mutex_unlock(&GLOB_FI_FLAG_LOCK);
+        if (servo && !inside) return "Target NOT changed: too close to the edge of the camera window while the tip/tilt servo is on";
+        return fmt::format("Target of {} at ({:.2f}, {:.2f}), was ({:.2f}, {:.2f})", GLOB_FI_TT[index-1].name, x, y, old.x, old.y);
+    }
+
+    /*
     Function to set a new servo gain on the fly
     Inputs:
         gain - servo gain
@@ -723,6 +755,7 @@ COMMANDER_REGISTER(m)
         .def("get_diff_position", &FiberInjection::getDiffPosition, "Get differential position [index (1 for Dextra, 2 for Sinistra)]")
         .def("get_target_position", &FiberInjection::getTargetPosition, "Get target position  [index (1 for Dextra, 2 for Sinistra)]")
         .def("set_target_position", &FiberInjection::setTargetPosition, "Set target position (when centroid running with corner cubes)")
+        .def("set_target", &FiberInjection::setTargetTo, "Set the target pixel of one deputy [index (1 for Dextra, 2 for Sinistra), x, y]")
         .def("set_gain", &FiberInjection::setGain, "Set servo gain [gain]")
         .def("get_current_position", &FiberInjection::getCurrentPosition, "Get current position [index (1 for Dextra, 2 for Sinistra)]")
         .def("enable_centroiding", &FiberInjection::enableCentroiding, "Enable centroiding [flag]")
