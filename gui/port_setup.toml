@@ -124,6 +124,7 @@
     prefix = "FI" # Server class prefix
     port = "4105"
     description = "Camera controls for the Navis fiber injection"
+    search_port = "4140" # 2026-12-16: spiral search for the star (servers/fi_search), the Star Search buttons on this tab
     module_type = "FICameraWidget" # What GUI class?
     feed_refresh_time = 0.05 # How long to refresh the feed in s
     compression_param = 2 # PNG compression parameter for camera feed

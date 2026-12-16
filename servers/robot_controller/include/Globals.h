@@ -95,6 +95,26 @@ constexpr double ST_INT_MAX_ERR = 600.0; // arcsec: larger offsets count as this
 constexpr double ST_YAW_INT_MAX = 120.0; // arcsec/s: largest yaw rate from the integral term (the sky: 78 at altitude 80 deg)
 constexpr double ST_EL_INT_MAX = 30.0;   // arcsec/s: largest elevation rate from the integral term (the sky: at most 12)
 
+// Local fix 2026-12-16: RC.nudge, a small extra turn on top of the closed loop (ST_SLEW_CLOSE), for the
+// search for the star on the fibre injection camera. See nudge() and track(). All in arcsec, seconds.
+struct Nudge {
+    bool active = false;
+    double az = 0.0, alt = 0.0;             // turn asked for
+    double az_rate = 0.0, alt_rate = 0.0;   // speed, always positive
+    double az_left = 0.0, alt_left = 0.0;   // what is left of it
+    double yaw_steps0 = 0.0, el_steps0 = 0.0; // step counts at the start
+    double az_loop = 0.0, alt_loop = 0.0;   // turned by the closed loop since the start
+    double deadline_s = 0.0;                // steady_seconds() at which to give up
+    int count = 0, timeouts = 0;
+};
+extern Nudge g_nudge;                       // guarded by GLOB_STATUS_LOCK
+constexpr double ARCSEC_PER_YAW_STEP = 0.068755; // of the sum of the three wheel step counts (295 nm, radius 0.295 m)
+constexpr double ARCSEC_PER_EL_STEP = 0.090;
+constexpr double NUDGE_MAX_AZ = 2000.0;
+constexpr double NUDGE_MAX_ALT = 600.0;
+constexpr double NUDGE_MAX_AZ_RATE = 600.0;
+constexpr double NUDGE_MAX_ALT_RATE = 200.0;
+
 // Log filename
 extern std::string g_filename;
 

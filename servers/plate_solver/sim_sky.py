@@ -85,6 +85,7 @@ class SimSky(object):
         self.config = config
         self.ask_robot = ask_robot
         self.on = False
+        self.still = False
         self.note = "Simulated sky is off."
         ref = (float(config["Astrometry"]["ref_pix_x"]), float(config["Astrometry"]["ref_pix_y"]))
         sim = config.get("SimSky", {})
@@ -108,7 +109,11 @@ class SimSky(object):
         except Exception:
             return None
 
-    def enable(self, minutes=30.0, sky_file=DEFAULT_FILE):
+    def sky_time(self, t):
+        """The time the simulated sky is at: with still=True it stays at the moment of switching on (2026-12-16)."""
+        return self.t_on if self.still else t
+
+    def enable(self, minutes=30.0, sky_file=DEFAULT_FILE, still=False):
         minutes = float(minutes)
         if not (0 < minutes <= 240):
             return {"ok": False, "message": "minutes must be between 0 and 240"}
@@ -131,11 +136,12 @@ class SimSky(object):
         self.t_on, self.t_off = t, t + 60.0 * minutes
         self.alt0, self.az0 = alt0, az0
         self.yaw0, self.el0 = steps[0], steps[1]
+        self.still = bool(still)
         self.on = True
         self.note = ("Simulated sky ON since %s, until %s: pointing starts at the stored field (RA %.3f, Dec %.3f; "
                      "alt %.2f, az %.2f) and follows the robot's step counts." % (
                          time.strftime("%H:%M:%S", time.localtime(t)), time.strftime("%H:%M:%S", time.localtime(self.t_off)),
-                         base["ra"], base["dec"], alt0, az0))
+                         base["ra"], base["dec"], alt0, az0) + (" The sky stands still." if still else ""))
         return {"ok": True, "message": self.note, "until": self.t_off}
 
     def disable(self, why="switched off"):
@@ -171,18 +177,23 @@ class SimSky(object):
         if alt > 90.0:  # tilted past the zenith: now looking down the other side
             alt, az = 180.0 - alt, az + 180.0
         az %= 360.0
-        ra, dec = radec(alt, az, t)
+        ra, dec = radec(alt, az, self.sky_time(t))
         return {"alt": alt, "az": az, "ra": ra, "dec": dec, "t": t, "st_status": st_status}
 
-    def offsets(self, target, t=None):
+    def offsets(self, target, t=None, ref_offset=(0.0, 0.0)):
         """(dAZ, dALT, pos) in radians, as conversion.diffRaDec2AltAz gives for a solved image
         (target minus pointing; the robot wraps the azimuth), plus the pointing. None if the
-        robot does not answer."""
+        robot does not answer. ref_offset (2026-12-16): the star is to be kept this many pixels
+        from the configured reference pixel."""
         p = self.pointing(t)
         if p is None:
             return None, None
-        alt_t, az_t = altaz(target[0], target[1], p["t"])
-        angles = np.array([math.radians(az_t - p["az"]), math.radians(alt_t - p["alt"]),
+        alt_t, az_t = altaz(target[0], target[1], self.sky_time(p["t"]))
+        alt_p, az_p = p["alt"], p["az"]
+        if tuple(ref_offset) != (0.0, 0.0):
+            ra, dec = self.unproject(self.ref[0] + ref_offset[0], self.ref[1] + ref_offset[1], p)
+            alt_p, az_p = altaz(ra, dec, self.sky_time(p["t"]))
+        angles = np.array([math.radians(az_t - az_p), math.radians(alt_t - alt_p),
                            math.radians(float(self.base.get("orientation_deg", 0.0)))])
         return angles, p
 
@@ -202,6 +213,22 @@ class SimSky(object):
         scale = math.radians(self.geometry["pixscale_arcsec"] / 3600.0)
         return self.ref[0] - u / scale, self.ref[1] - v / scale
 
+    def altitude(self, target, t):
+        """Altitude (deg) of target (ra, dec) in the simulated sky at time t."""
+        return altaz(target[0], target[1], self.sky_time(t))[0]
+
+    def unproject(self, x, y, p):
+        """(ra, dec) at a pixel of the simulated camera pointed at p: the inverse of project() (2026-12-16)."""
+        ra0, dec0 = math.radians(p["ra"]), math.radians(p["dec"])
+        scale = math.radians(self.geometry["pixscale_arcsec"] / 3600.0)
+        u, v = (self.ref[0] - x) * scale, (self.ref[1] - y) * scale
+        th = math.radians(float(self.base.get("orientation_deg", 0.0)))
+        xi, eta = u * math.cos(th) + v * math.sin(th), -u * math.sin(th) + v * math.cos(th)
+        den = math.cos(dec0) - eta * math.sin(dec0)
+        ra = ra0 + math.atan2(xi, den)
+        dec = math.atan2(math.sin(dec0) + eta * math.cos(dec0), math.hypot(xi, den))
+        return math.degrees(ra) % 360.0, math.degrees(dec)
+
     def solve_result(self, n_stars=15):
         """(result, picture) in the same form as solve_now.solve() and solve_now.thumbnail()."""
         t = time.time()
@@ -216,7 +243,7 @@ class SimSky(object):
             xy = self.project(s["ra"], s["dec"], p)
             if xy is None or not (0 <= xy[0] < w and 0 <= xy[1] < h):
                 continue
-            s_alt, s_az = altaz(s["ra"], s["dec"], t)
+            s_alt, s_az = altaz(s["ra"], s["dec"], self.sky_time(t))
             seen.append({"x": round(xy[0], 1), "y": round(xy[1], 1), "flux": s["flux"], "peak": s["flux"],
                          "ra": s["ra"], "dec": s["dec"], "alt_deg": s_alt, "az_deg": s_az,
                          "d_az_deg": wrap180(s_az - p["az"]), "d_alt_deg": s_alt - p["alt"]})

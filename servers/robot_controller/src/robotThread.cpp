@@ -314,6 +314,43 @@ double saturation(double val) {
     return val;
 }
 
+// Local fix 2026-12-16: extra yaw and altitude rates (arcsec/s, as in track(): yaw anticlockwise, altitude
+// up) for RC.nudge. yaw_closed and alt_closed are the closed loop's own rates: what they turn does not
+// count. How far the robot has turned is read from the step counts, so it does not matter that the
+// firmware rounds slow speeds down.
+void nudge_rates(double dt, double yaw_closed, double alt_closed, double& yaw, double& alt) {
+	yaw = alt = 0.0;
+	std::lock_guard<std::mutex> lock(GLOB_STATUS_LOCK);
+	if (!g_nudge.active) return;
+	if (g_status.st_status != StState::ST_SLEW_CLOSE) {
+		g_nudge.active = false;
+		return;
+	}
+	if (steady_seconds() > g_nudge.deadline_s) {
+		g_nudge.active = false;
+		g_nudge.timeouts++;
+		std::cout << "WARNING: RC.nudge not finished in time, left: " << g_nudge.az_left << "\" azimuth, "
+			<< g_nudge.alt_left << "\" altitude" << std::endl;
+		return;
+	}
+	g_nudge.az_loop += -dt*yaw_closed;
+	g_nudge.alt_loop += dt*alt_closed;
+	double yaw_steps = (double) g_status.delta_motors[0] + g_status.delta_motors[1] + g_status.delta_motors[2];
+	double az_turned = (yaw_steps - g_nudge.yaw_steps0)*ARCSEC_PER_YAW_STEP - g_nudge.az_loop;
+	double alt_turned = g_el_dir*(g_status.delta_motors[6] - g_nudge.el_steps0)*ARCSEC_PER_EL_STEP - g_nudge.alt_loop;
+	g_nudge.az_left = g_nudge.az - az_turned;
+	g_nudge.alt_left = g_nudge.alt - alt_turned;
+	// Each axis stops once it has got there, and is not turned back if it went a little too far.
+	if (g_nudge.az_left*g_nudge.az <= 0.0) g_nudge.az_rate = 0.0;
+	if (g_nudge.alt_left*g_nudge.alt <= 0.0) g_nudge.alt_rate = 0.0;
+	if (g_nudge.az_rate == 0.0 && g_nudge.alt_rate == 0.0) {
+		g_nudge.active = false;
+		return;
+	}
+	yaw = g_nudge.az > 0.0 ? -g_nudge.az_rate : g_nudge.az_rate; // a negative yaw turns clockwise, azimuth up
+	alt = g_nudge.alt > 0.0 ? g_nudge.alt_rate : -g_nudge.alt_rate;
+}
+
 void track() {
 	// Main tracking function, including bothleveling and tracking. 
 	// This is called in the main loop when we are in ST_TRACKING or ST_MOVING.
@@ -426,11 +463,13 @@ void track() {
 			coast_reported = true;
 		}
 	}
+	double yaw_nudge, el_nudge; // Local fix 2026-12-16
+	nudge_rates(dt, yaw_closed, el_closed, yaw_nudge, el_nudge);
 	// Local fix 2026-12-09: g_el_dir (+1/-1, RC.set_el_dir) is the measured sense of the goniometer.
 	// With it set correctly a POSITIVE elevation gain closes the loop; with the default +1 this
 	// line is what it always was.
 	double elevation_target = ARCSEC_TO_RAD*saturation(g_vel.el +
-		g_el_dir*el_closed);
+		g_el_dir*(el_closed + el_nudge));
 	velocity_target.x = 0.001*g_vel.velocity*g_vel.x;
 	velocity_target.y = 0.001*g_vel.velocity*g_vel.y;
 	velocity_target.z = 0.001*g_vel.velocity*g_vel.z;
@@ -443,7 +482,7 @@ void track() {
 	// Create a yaw velocity based on the target yaw velocity "yaw" and a PI servo loop
 	// based on the g_az. 
 	// (yaw_closed and the integral sums are worked out above, only while the closed loop is on.)
-	angle_target.z = ARCSEC_TO_RAD*saturation(g_vel.yaw + yaw_closed);
+	angle_target.z = ARCSEC_TO_RAD*saturation(g_vel.yaw + yaw_closed + yaw_nudge);
 
 	// This requests accelerations and step counts (other parts commented out)
 	RequestAccelerations();

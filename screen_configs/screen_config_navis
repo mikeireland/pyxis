@@ -16,4 +16,6 @@ screen -t Auxillary bash -c "cd ~/pyxis/servers/chief_actuator_control; bin/Chie
 screen -t Robot bash -c "cd ~/pyxis/servers/robot_controller; bin/robot_driver config/NavisRobotControl.toml; exec bash"
 screen -t Target bash -c "cd ~/pyxis/servers/target_server; bin/TargetServer config/NavisTargetConfig.toml; exec bash"
 screen -t FSM bash -c "cd ~/pyxis/gui; ~/miniconda3/bin/python fsm.py; exec bash"
+# 2026-12-16: spiral search for the star on the fibre injection camera; does nothing until FS.start
+screen -t FISearch bash -c "cd ~/pyxis/servers/fi_search; ~/miniconda3/bin/python fi_search.py fi_search.toml; exec bash"
 screen -t Shell bash -c "cd ~/pyxis/servers; exec bash"

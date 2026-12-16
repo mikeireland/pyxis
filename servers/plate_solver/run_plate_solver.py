@@ -263,7 +263,19 @@ def ps_status():
         "solved": ps_info["solved"],
         "last_solved": ps_info["last_solved"],
         "sim_sky": bool(sim_sky is not None and sim_sky.active()),  # Local fix 2026-12-09 (evening)
+        # Local fix 2026-12-16: ref_offset, ref_pix, star_pixel (where the target star was in the last
+        # solved image) and star_pixel_t (Unix time of that image), see ref_offset.py
+        **(ref_offset.status() if ref_offset is not None else {}),
+        "time": time.time(),
     }
+
+# Local fix 2026-12-16: moves the reference pixel while tracking, see ref_offset.py. Created in
+# __main__ once the config is read; the offset is 0 at every start of the plate solver.
+ref_offset = None
+
+def ps_set_ref_offset(dx, dy, settle_s=0.0):
+    """PS.set_ref_offset dx,dy[,settle_s]: keep the star (dx, dy) pixels from the configured reference pixel."""
+    return ref_offset.set(dx, dy, settle_s)
 
 def set_ps_state(state, description=""):
     global ps_state
@@ -402,12 +414,13 @@ def _ask_own_robot(command, timeout_ms=1500):
     finally:
         s.close()
 
-def ps_sim_sky(on=1, minutes=30.0):
-    """PS.sim_sky 1[, minutes] switches the simulated sky on, PS.sim_sky 0 off."""
+def ps_sim_sky(on=1, minutes=30.0, still=0):
+    """PS.sim_sky 1[, minutes[, still]] switches the simulated sky on (still = 1: a sky that does not
+    turn, so that the robot stays where it is indoors), PS.sim_sky 0 off."""
     if sim_sky is None:
         return {"ok": False, "message": "simulated sky not available"}
     if int(on):
-        result = sim_sky.enable(minutes)
+        result = sim_sky.enable(minutes, still=bool(int(still)))
     else:
         sim_sky.disable("switched off with PS.sim_sky 0")
         result = {"ok": True, "message": sim_sky.note}
@@ -537,7 +550,15 @@ if __name__ == "__main__":
     plate_solver_commander.def_(
         "PS.sim_sky",
         ps_sim_sky,
-        "Simulated sky for an indoor dry run: PS.sim_sky 1[, minutes] on (default 30 min), PS.sim_sky 0 off.",
+        "Simulated sky for an indoor dry run: PS.sim_sky 1[, minutes[, still]] on (default 30 min), PS.sim_sky 0 off.",
+    )
+    # Local fix 2026-12-16: search for the star on the fibre injection camera, see ref_offset.py
+    import ref_offset as ref_offset_module
+    ref_offset = ref_offset_module.RefOffset(config)
+    plate_solver_commander.def_(
+        "PS.set_ref_offset",
+        ps_set_ref_offset,
+        "Keep the star (dx, dy) pixels from the configured reference pixel; settle_s: time the caller needs to turn the robot.",
     )
     plate_solver_commander.def_(
         "PS.sim_status",
@@ -641,7 +662,11 @@ if __name__ == "__main__":
                 note_running("Simulated sky switched off: back to the camera. " + sim_sky.note)
             sim_was_on = sim_now
             if sim_now:
-                angles, pointing = sim_sky.offsets(target)
+                offset = ref_offset.for_image(time.time())  # Local fix 2026-12-16
+                if offset is None:
+                    time.sleep(0.1)
+                    continue
+                angles, pointing = sim_sky.offsets(target, ref_offset=offset)
                 if angles is None:
                     loop_set_state(PlateSolverState.DISCONNECTED, "Could not communicate with robot (simulated sky)")
                     continue
@@ -657,12 +682,15 @@ if __name__ == "__main__":
                 ps_info["failed_in_a_row"] = 0
                 ps_info["solved"] += 1
                 ps_info["last_solved"] = time.strftime('%Y-%m-%dT%H:%M:%S')
+                ref_offset.solved(lambda x, y, p=pointing: sim_sky.unproject(x, y, p),
+                                  sim_sky.project(target[0], target[1], pointing), pointing["t"],
+                                  sim_sky.altitude(target, pointing["t"]))
                 # (a fixed text: the state machine logs every change of the description)
                 note_running("SIMULATED SKY: offsets from the simulated pointing, not from the camera (PS.sim_status).")
                 print("SIMULATED SKY: pointing alt %.4f az %.4f; offsets az %+.1f\" alt %+.1f\"" % (
                     pointing["alt"], pointing["az"], sim_sky_module.wrap180(np.degrees(angles[0])) * 3600,
                     np.degrees(angles[1]) * 3600))
-                time.sleep(sim_sky_module.SIM_PERIOD)
+                time.sleep(float(config.get("SimSky", {}).get("period_s", sim_sky_module.SIM_PERIOD)))
                 continue
 
             # Retrieve tip/tilt offset adjustments if desired
@@ -728,6 +756,14 @@ if __name__ == "__main__":
                     time.sleep(0.5)
                     continue
                 ps_info["last_image"] = image_key
+                # Local fix 2026-12-16: the reference pixel may have been moved (PS.set_ref_offset). Use the
+                # one that was valid when the image was taken; skip images taken while the robot was moved.
+                t_image = image_key[1]/1e9 if image_key is not None else time.time()
+                moved = ref_offset.for_image(t_image)
+                if moved is None:
+                    time.sleep(0.05)
+                    continue
+                offset = (offset[0] + moved[0], offset[1] + moved[1])
                 # Local fix 2026-12-07 (night): keep the "cannot solve" text while images keep failing
                 if ps_info["failed_in_a_row"] == 0:
                     note_running("Filename Exists. Running solver")
@@ -742,6 +778,12 @@ if __name__ == "__main__":
                     flag,angles = 0,np.array([0,0,0])
 
                 if flag>0:
+                    # Local fix 2026-12-16: where is the target star in this image?
+                    try:
+                        prefix = os.path.basename(filename).split('.', 1)[0]
+                        ref_offset.solved_wcs(config["output_folder"]+"/"+prefix+".wcs", target, t_image)
+                    except Exception as error:
+                        print("could not work out the pixel of the target: %r" % (error,))
                     ps_info["failed_in_a_row"] = 0
                     ps_info["solved"] += 1
                     ps_info["last_solved"] = time.strftime('%Y-%m-%dT%H:%M:%S')

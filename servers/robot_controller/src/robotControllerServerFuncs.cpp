@@ -79,6 +79,7 @@ int g_el_dir = 1; // Local fix 2026-12-09, see Globals.h
 bool g_el_dir_set = false;
 const char* g_el_dir_from = "default"; // Local fix 2026-12-16
 double g_offset_time_s = 0.0;
+Nudge g_nudge; // Local fix 2026-12-16, see Globals.h
 double steady_seconds() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
@@ -160,7 +161,42 @@ struct RobotControlServer {
     }
 
 
+    // Local fix 2026-12-16: turn by this much (arcsec; azimuth clockwise from above, altitude up) within
+    // duration seconds, on top of the closed loop. The plate solver must be told at the same time that
+    // the star belongs on another pixel (PS.set_ref_offset), otherwise the closed loop turns it back.
+    // Without it, the closed loop alone needs half a minute for such a step. Returns true if accepted.
+    bool nudge(double d_az, double d_alt, double duration) {
+        if (!(std::abs(d_az) <= NUDGE_MAX_AZ && std::abs(d_alt) <= NUDGE_MAX_ALT)) {
+            throw std::invalid_argument("RC.nudge: more than 2000\" in azimuth or 600\" in altitude");
+        }
+        if (!(duration >= 0.2 && duration <= 20.0) || std::abs(d_az) > NUDGE_MAX_AZ_RATE*duration
+                || std::abs(d_alt) > NUDGE_MAX_ALT_RATE*duration) {
+            throw std::invalid_argument("RC.nudge: duration must be 0.2 to 20 s, at most 600\"/s in azimuth and 200\"/s in altitude");
+        }
+        std::lock_guard<std::mutex> lock(GLOB_STATUS_LOCK);
+        if (GLOBAL_SERVER_STATUS != GssState::ROBOT_TRACK || g_status.st_status != StState::ST_SLEW_CLOSE) {
+            throw std::runtime_error("RC.nudge: only while tracking (ROBOT_TRACK, ST_SLEW_CLOSE)");
+        }
+        if (g_nudge.active) {
+            throw std::runtime_error("RC.nudge: the last one is not finished");
+        }
+        g_nudge.az = g_nudge.az_left = d_az;
+        g_nudge.alt = g_nudge.alt_left = d_alt;
+        // The firmware cannot turn slower than about 10\"/s in azimuth and 3\"/s in altitude, so a small
+        // turn is done faster than asked, and one too small for that is left to the closed loop.
+        g_nudge.az_rate = std::abs(d_az) < 8.0 ? 0.0 : std::max(std::abs(d_az)/duration, 25.0);
+        g_nudge.alt_rate = std::abs(d_alt) < 3.0 ? 0.0 : std::max(std::abs(d_alt)/duration, 10.0);
+        g_nudge.yaw_steps0 = (double) g_status.delta_motors[0] + g_status.delta_motors[1] + g_status.delta_motors[2];
+        g_nudge.el_steps0 = g_status.delta_motors[6];
+        g_nudge.az_loop = g_nudge.alt_loop = 0.0;
+        g_nudge.deadline_s = steady_seconds() + 2.0*duration + 1.0;
+        g_nudge.count++;
+        g_nudge.active = true;
+        return true;
+    }
+
     int stop_robot_loop() {
+        { std::lock_guard<std::mutex> lock(GLOB_STATUS_LOCK); g_nudge.active = false; } // Local fix 2026-12-16
         // Set all the velocities to zero
         g_vel = g_zero_vel;
         g_ygain = 0;
@@ -539,6 +575,9 @@ namespace nlohmann {
             // rates (arcsec/s, commanded yaw and altitude) the integral terms have learned.
             {"offset_age_s", g_offset_time_s > 0.0 ? steady_seconds() - g_offset_time_s : -1.0},
             {"int_rates", json::array({g_yint*g_ysum, g_eint*g_esum})},
+            // Local fix 2026-12-16: RC.nudge. left: arcsec (az, alt) still to turn; count and timeouts since the start.
+            {"nudge", {{"active", g_nudge.active}, {"left", json::array({g_nudge.az_left, g_nudge.alt_left})},
+                       {"count", g_nudge.count}, {"timeouts", g_nudge.timeouts}}},
             {"gains", json::array({g_ygain, g_egain, g_yint, g_eint})}, // RC.set_gains: yaw, el, yaw int., el int.
             {"st_offsets", json::array({g_az, g_alt})}        // last star tracker offsets, arcsec (az, alt)
             };
@@ -597,5 +636,6 @@ COMMANDER_REGISTER(m)
         .def("set_origin", &RobotControlServer::set_origin, "Set the current step counts as origin for the robot movement.")
         .def("get_movement", &RobotControlServer::get_movement, "Get the culmulated movement of the robot in x, y, z (mm), azimuth and elevation (deg).")
         .def("set_el_90", &RobotControlServer::set_el_90, "Align the elevation to vertical by moving the goniometer to zero step count.")
+        .def("nudge", &RobotControlServer::nudge, "While tracking: turn by [azimuth arcsec, altitude arcsec, within seconds] on top of the closed loop.")
         .def("set_el_dir", &RobotControlServer::set_el_dir, "Elevation direction: 1 if a rising goniometer step count raises the altitude, -1 if it lowers it.");
 }

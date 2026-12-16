@@ -569,6 +569,48 @@ Not modelled: wind, wobble of the platform, wrong elevation direction, images th
 offline simulation with that night's solve times: about 10" rms in azimuth with Sinistra's, 80" with Navis's in the
 wind, 60" in altitude).
 
+## 7k. Spiral search for the star on the fibre injection camera (16 December)
+
+Both robots have tracked a star, but the star has not been seen on the fibre injection (FI) camera:
+its field (about 170" x 145" on the sky) is much smaller than the uncertainty of the star tracker
+pixel that sends the light to Navis. The new server `servers/fi_search` moves Sinistra over a square
+spiral until the star shows up, then puts it on the pixel of the fibre.
+
+- **Plate solver** (`ref_offset.py`, new; `run_plate_solver.py`; `sim_sky.py`): `PS.set_ref_offset
+  dx,dy[,settle_s]` keeps the star (dx, dy) star tracker pixels from the configured reference pixel
+  (at most 120 pixels, 0 at every start, never written to the config). It answers how far the robot
+  has to turn. Images taken while the robot is being moved are skipped. `PS.status` also has
+  `ref_offset`, `ref_pix`, `star_pixel` (where the target was in the last solved image) and its time.
+  `PS.sim_sky 1,minutes,1`: a simulated sky that stands still.
+- **Robot controller**: `RC.nudge d_az,d_alt,seconds` (arcsec), a small turn on top of the closed loop,
+  measured by the step counts. Only in ROBOT_TRACK + ST_SLEW_CLOSE; at most 2000" in azimuth and 600"
+  in altitude; given up after twice the time + 1 s; cancelled by RC.stop and by leaving the closed
+  loop. The closed loop alone would need about half a minute for each point.
+- **Search server** (Navis, port 4140; `fi_search.py`, settings in `fi_search.toml`): `FS.start
+  [rings[, x, y]]`, `FS.stop`, `FS.pause`, `FS.resume`, `FS.move x,y`, `FS.reset`, `FS.status`.
+  Points are 5 star tracker pixels (71") apart; 4 rings cover +-4.7', 8 rings +-9.5', 13 rings
+  +-15.4'. It starts from the pixel of the October 2025 calibration at the tilt of the target (about
+  (774, 575) for Achernar on the meridian), not from the (707, 579) of 2023 in the plate solver config.
+  - A spot counts as the star only if it moves with the robot (a small square of 2 star tracker
+    pixels); one that stays put is ignored from then on.
+  - It pauses while Sinistra or Navis does not solve or track, or the pupil is more than 10 mm off
+    (Start Align must be on), and ends if Sinistra leaves the closed loop (e.g. RC.stop).
+  - The result (new reference pixel) is reported and logged to `servers/fi_search/data/`, not written
+    to any config.
+- **Detection** (`star_detect.py`): uses the 8-bit pictures of `FI.getlatestimage`, so the FI server is
+  unchanged. `FI.enable_centroiding` always reports a position, star or not.
+- **GUI**: Start / Pause / Stop Search and the progress on the Fiber Injection tab.
+- The spiral searches in angle, not position: the pupil alignment has to put the beam on the lens.
+- Tested, none of it on the real robots: the search logic in a simulation with the tracking jitter of 9
+  December (quiet: 60 of 60 put on the target within 20"; windy: 54 of 60); detection on real FI pictures
+  of 7 December (the LED spot found, 50 pictures without a star: no false alarm) and with stars added to
+  them; `set_ref_offset` against solved Sinistra images of 9 December; in the shadow stack on Navis (real
+  plate solver, robot_driver and search server; fake Teensys, simulated sky, fake FI camera, no wind) 25
+  of 25 searches found the star, 48 to 200 s each, 2" to 33" from the hidden pixel; 18 fault checks (LEDs not
+  updating, pupil off, plate solver stopped, camera stopped, Pause, Stop, RC.stop); 19 checks of the GUI buttons.
+- **Not tested on the real robots or the sky.** Needs the new plate solver and robot_driver on Sinistra,
+  the new plate solver on Navis, and the servers restarted.
+
 ## 8. Still open / not verified
 
 - The closed loop ran on Navis and Sinistra on 9 December with proportional gains only. The PI loop of 7j has
