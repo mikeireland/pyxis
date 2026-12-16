@@ -694,10 +694,26 @@ class FSM:
 
     def _cm_stop_command(self, deputy_name):
         """Local fix 2026-12-09 (afternoon): how Stop Align stops the deputy. RC.stop also ends star
-        tracking (ROBOT_TRANSLATE, gains zero), so while this deputy's star-tracker process runs only
-        the alignment velocities are set to zero; the robot controller keeps tracking (it changes
-        only the sideways/vertical velocities when it is in ROBOT_TRACK)."""
+        tracking (ROBOT_TRANSLATE, gains zero), so while this deputy is tracking only the alignment
+        velocities are set to zero; the robot controller keeps tracking (it changes only the
+        sideways/vertical velocities when it is in ROBOT_TRACK).
+        Local fix 2026-12-16: "is tracking" is now what the robot controller itself says
+        (RC.status, ROBOT_TRACK), not only whether this state machine started it. On 9 December the
+        tracking had been started by hand, the state machine thought the process was stopped, and
+        Stop Align ended Sinistra's tracking at 21:46:54. If the robot controller gives no usable
+        answer: RC.stop, as before. To stop the deputy altogether, press Stop on its Robot Control
+        tab after Stop Align."""
         if self.star_tracker_states.get(deputy_name, StarTrackerState.STOP) != StarTrackerState.STOP:
+            return "RC.receive_AlignmentError 0, 0"
+        try:
+            status = json.loads(self.clients[deputy_name + "RobotControl"].socket.send_command("RC.status"))
+            tracking = status.get("loop_status") == 4 # ROBOT_TRACK
+        except Exception as e:
+            print(f"Stop Align: no usable RC.status from {deputy_name} ({e}); sending RC.stop.")
+            tracking = False
+        if tracking:
+            self._log_event(self.status_logs["Event"], "info", "CM-Align",
+                            f"{deputy_name}: alignment stopped; the robot is in ROBOT_TRACK and keeps tracking.")
             return "RC.receive_AlignmentError 0, 0"
         return "RC.stop"
 
@@ -969,6 +985,11 @@ class FSM:
         if not el_dir_set and (values[1] != 0.0 or values[3] != 0.0):
             values[1] = values[3] = 0.0
             note = " Elevation gains sent as 0: the elevation direction has not been set (RC.set_el_dir)."
+        # Local fix 2026-12-16: a robot_driver from before that day keeps summing and correcting on
+        # an old offset while no new one arrives; with the present gains that overshoots and grows.
+        if not (isinstance(rc_client.status, dict) and "offset_age_s" in rc_client.status) and (values[2] or values[3]):
+            values = [max(-0.02, min(0.02, values[0])), max(-0.02, min(0.02, values[1])), 0.0, 0.0]
+            note += " This robot_driver is older than 2026-12-16: gains limited to 0.02, no integral terms."
         command = "RC.set_gains " + ",".join(str(v) for v in values)
         response = rc_client.socket.send_command(command)
         self._log_event(self.status_logs["Event"], "error" if note else "info", "ST-Gains",

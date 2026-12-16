@@ -325,7 +325,8 @@ controller starts with 0, and `RC.stop` (every SOFT_RESET and STOP) zeroes them,
 robot did not follow until somebody pressed "Set Gains" - and silently stopped following after any
 reset. Now the state machine sends `RC.set_gains` once each time a robot enters SLEW_CLOSE, with
 `track_gains = [yaw, el, yaw integral, el integral]` from that robot's `RobotControl` entry in
-`port_setup.toml` (starting values `[-0.02, 0.02, 0, 0]`; no entry = nothing sent). While
+`port_setup.toml` (starting values `[-0.02, 0.02, 0, 0]`, changed on 16 December, see 7j; no entry =
+nothing sent). While
 `el_dir_set` is false the two elevation gains are sent as 0, because with the wrong direction a
 positive elevation gain drives the telescope away from the target. Gains typed into the GUI
 afterwards hold until the robot next leaves SLEW_CLOSE. Logged as `ST-Gains` in the event log.
@@ -514,11 +515,65 @@ robots, without a sky. Files: `servers/plate_solver/sim_sky.py` (new),
   the elevation stopped moving for offsets below about 150" (fake Teensy following the firmware's
   speed formula; consistent with the firmware's coarse minimum speed noted in section 8).
 
+## 7j. Tracking without the lag; elevation direction in the config; Stop Align keeps tracking (16 December)
+
+Follow-up of the night of 9 December (`claude/sinistra-issues-2026-12-09.md` items 2, 3 and 10). Not yet run on
+the real robots.
+
+**PI tracking loop (`robotThread.cpp`, `track()`).** That night both robots settled 1200-1500" (azimuth) behind the
+sky, because with a proportional gain only the robot turns at the sky's rate only if the offset is large enough.
+`track_gains` in `port_setup.toml` is now `[-0.05, 0.05, -0.0015, 0.0015]` for all three robots (was
+`[-0.02, 0.02, 0, 0]`). The integral terms alone would have made Navis worse in the wind (gaps of up to 110 s
+between solves; simulated with that night's solve times: 1290" rms with the old code and integral gain 0.0007,
+against 1470" of steady lag without it, but swinging by up to 2400"). So between two offsets:
+
+- the proportional term works on what is left of the offset after its own correction, `offset * exp(-gain * age)`;
+- the integral terms grow only for 3 s after each new offset, then hold: the robot coasts at the learned rate;
+- after 120 s without any offset the robot stops turning (before, it went on turning for ever);
+- offsets above 600" count as 600" in the integral terms, and the rates they can reach are limited (yaw 120"/s,
+  elevation 30"/s), so that the first approach or one wrong solve does not teach a rate far from the sky's;
+- offsets of exactly 0,0 (sent when the simulated sky is switched off) clear the integral terms: the robot stops.
+
+The elevation needs its integral term too: the firmware moves in speed steps of about 3.1"/s (elevation) and
+10.5"/s (yaw), so with a gain of 0.02 an altitude offset below about 155" did nothing.
+
+`RC.status` has three new entries: `offset_age_s` (seconds since the last offsets, -1 = none yet), `int_rates`
+(the learned rates, "/s) and `el_dir_from`. The state machine sends the new gains only to a robot_driver that
+reports `offset_age_s`; an older one gets at most 0.02 and no integral terms. For tracking started by hand:
+`RC.set_gains -0.05,0.05,-0.0015,0.0015`.
+
+**Elevation direction.** New optional key `el_dir` (1 or -1) in the robot controller's config file. It is -1 for
+Navis and Sinistra, as used on the sky on 9 December, so `RC.set_el_dir` is no longer needed after every restart
+and the state machine sends the elevation gains. It holds for a telescope leaning to the same side of vertical as
+that night; leaning to the other side it must be +1 (`RC.set_el_dir 1` overrides the file until the restart).
+Dextra has no such line: not measured.
+
+**Stop Align (`fsm.py`)** asks the robot controller whether it is in ROBOT_TRACK, instead of relying on the state
+machine having started the tracking. While the deputy tracks, only the sideways and vertical alignment velocities
+are set to zero. On 9 December Stop Align ended Sinistra's tracking, which had been started by hand.
+Battery and motor-current stops still send `RC.stop`.
+
+**What stops a robot now:** Stop on its Robot Control tab (zero velocities, ends tracking), and Stop Align as well
+if the pupil alignment is on, because the alignment goes on sending velocities. Neither Stop Align nor stopping the
+plate solver stops a robot that is tracking: without the plate solver it coasts for up to 120 s. Stop on the Robot
+Control tab does not clear the gains (`RC.stop` and the state machine's Stop do).
+
+**Tests.** Shadow stack on Navis (real state machine and plate solver, robot_driver on fake Teensys that follow the
+firmware's speed steps, simulated sky, test ports), with the field placed like Achernar at the meridian (altitude 68
+degrees, 21.6"/s in azimuth): the old program and gains lag by 1155" in azimuth and 154" in altitude, like the real
+robots on 9 December; the new ones are within 6" and 9" rms after about 2.5 minutes. A 60 s gap without
+solves in the same geometry: it went on at 20.8"/s (20.9 before the gap) and was within 41" when the solves came back.
+The full run (13 checks: gains and direction sent, tracking started by hand, Stop Align, gap, simulated sky off,
+coasting ends after 120 s, one wrong solve) passed, and so did the offline tests of the state machine and the GUI.
+Not modelled: wind, wobble of the platform, wrong elevation direction, images that do not solve (only in the
+offline simulation with that night's solve times: about 10" rms in azimuth with Sinistra's, 80" with Navis's in the
+wind, 60" in altitude).
+
 ## 8. Still open / not verified
 
-- Translation, levelling and +-1 degree blind slews were run on Navis and Sinistra on 8 December
-  (afternoon). The closed loop on a real robot is still to do.
-- Tracking gains: the yaw gain must be negative (yaw convention measured on 8 December; team notes
+- The closed loop ran on Navis and Sinistra on 9 December with proportional gains only. The PI loop of 7j has
+  not run on a real robot yet.
+- Tracking gains: the yaw gains must be negative (yaw convention measured on 8 December; team notes
   from May-June 2025 also used -0.02 to -0.05). The elevation sign depends on the side of vertical and
   is now measured each night with `pyxis_night.py probe` (see 7e).
 - The Teensy firmware has no "stop if no command arrives" timeout, and the goniometer limit switches

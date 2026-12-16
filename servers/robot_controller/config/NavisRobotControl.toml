@@ -6,6 +6,12 @@ roll_target = -6400
 pitch_target = -700
 roll_gain = -0.05
 pitch_gain = -0.05
+# Elevation direction (2026-12-16): +1 if a rising goniometer step count raises the altitude, -1 if it lowers it.
+# -1 was right on the sky on 9 December 2026. Navis: set to -1 by hand before the slew, which then reached the star.
+# It depends on which side of vertical the telescope leans: -1 is for leaning the same way as that night. If it
+# leans the other way, send RC.set_el_dir 1 (it overrides this until robot_driver restarts), or measure it with
+# tools/night/pyxis_night.py probe. Without this line RC.set_el_dir has to be sent after every restart.
+el_dir = -1
 
 z_acc_offset0 = -0.01697
 z_acc_offset1 = -0.01047

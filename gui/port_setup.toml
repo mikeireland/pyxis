@@ -22,10 +22,13 @@
     module_type = "RobotControlWidget" # What GUI class?
     # Closed-loop tracking gains (2026-12-09): [yaw, elevation, yaw integral, elevation integral], sent by the
     # state machine as RC.set_gains each time this robot enters SLEW_CLOSE (remove the line to send nothing).
-    # Speed ("/s) = gain x star tracker offset ("). Yaw must be negative. Elevation is positive once the
-    # elevation direction has been measured on the sky and set with RC.set_el_dir (tools/night/pyxis_night.py).
+    # Speed ("/s) = gain x star tracker offset (") + integral gain x sum of (offset x seconds). Yaw and yaw
+    # integral must be negative; the elevation ones are positive once the elevation direction is known (el_dir in
+    # the robot controller's own config file, or RC.set_el_dir). 2026-12-16: integral terms added, because with
+    # -0.02, 0.02, 0, 0 both robots stayed 1200-1500" (azimuth) behind the sky on 9 December. They need a
+    # robot_driver from 2026-12-16 or later; for an older one the state machine falls back to 0.02 without them.
     # The "Set Gains" button in the GUI still works and holds until the robot next leaves SLEW_CLOSE.
-    track_gains = [-0.02, 0.02, 0.0, 0.0]
+    track_gains = [-0.05, 0.05, -0.0015, 0.0015]
     n_state_machines = 2
 
     [Navis.ChiefAux]
@@ -176,10 +179,13 @@
     module_type = "RobotControlWidget" # What GUI class?
     # Closed-loop tracking gains (2026-12-09): [yaw, elevation, yaw integral, elevation integral], sent by the
     # state machine as RC.set_gains each time this robot enters SLEW_CLOSE (remove the line to send nothing).
-    # Speed ("/s) = gain x star tracker offset ("). Yaw must be negative. Elevation is positive once the
-    # elevation direction has been measured on the sky and set with RC.set_el_dir (tools/night/pyxis_night.py).
+    # Speed ("/s) = gain x star tracker offset (") + integral gain x sum of (offset x seconds). Yaw and yaw
+    # integral must be negative; the elevation ones are positive once the elevation direction is known (el_dir in
+    # the robot controller's own config file, or RC.set_el_dir). 2026-12-16: integral terms added, because with
+    # -0.02, 0.02, 0, 0 both robots stayed 1200-1500" (azimuth) behind the sky on 9 December. They need a
+    # robot_driver from 2026-12-16 or later; for an older one the state machine falls back to 0.02 without them.
     # The "Set Gains" button in the GUI still works and holds until the robot next leaves SLEW_CLOSE.
-    track_gains = [-0.02, 0.02, 0.0, 0.0]
+    track_gains = [-0.05, 0.05, -0.0015, 0.0015]
     n_state_machines = 2
 
     [Dextra.DeputyAux]
@@ -248,10 +254,13 @@
     module_type = "RobotControlWidget" # What GUI class?
     # Closed-loop tracking gains (2026-12-09): [yaw, elevation, yaw integral, elevation integral], sent by the
     # state machine as RC.set_gains each time this robot enters SLEW_CLOSE (remove the line to send nothing).
-    # Speed ("/s) = gain x star tracker offset ("). Yaw must be negative. Elevation is positive once the
-    # elevation direction has been measured on the sky and set with RC.set_el_dir (tools/night/pyxis_night.py).
+    # Speed ("/s) = gain x star tracker offset (") + integral gain x sum of (offset x seconds). Yaw and yaw
+    # integral must be negative; the elevation ones are positive once the elevation direction is known (el_dir in
+    # the robot controller's own config file, or RC.set_el_dir). 2026-12-16: integral terms added, because with
+    # -0.02, 0.02, 0, 0 both robots stayed 1200-1500" (azimuth) behind the sky on 9 December. They need a
+    # robot_driver from 2026-12-16 or later; for an older one the state machine falls back to 0.02 without them.
     # The "Set Gains" button in the GUI still works and holds until the robot next leaves SLEW_CLOSE.
-    track_gains = [-0.02, 0.02, 0.0, 0.0]
+    track_gains = [-0.05, 0.05, -0.0015, 0.0015]
     n_state_machines = 2
 
     [Sinistra.DeputyAux]

@@ -248,6 +248,8 @@ def check_robot(robot, setup, key, use_ssh=True):
         elif not s2.get("el_dir_set"):
             r.add(WARN, "俯仰方向", "还没测（现在按默认 +1）；状态机会把俯仰增益发成 0",
                   "相机出图后运行: pyxis_night.py probe %s --go" % robot.name)
+        elif s2.get("el_dir_from") == "config":
+            r.add(OK, "俯仰方向", "%+d，来自配置文件（按 12 月 9 日晚镜头倒的那一侧；倒向另一侧时要反过来）" % s2["el_dir"])
         else:
             r.add(OK, "俯仰方向", "已设为 %+d" % s2["el_dir"])
         if "gains" in s2:

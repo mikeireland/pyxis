@@ -469,7 +469,8 @@ class CoarseMetCameraWidget(BaseFLIRCameraWidget):
             # Stop the deputy first, whatever else fails.
             self.align_timer.stop()
             self.align_button.setText("Start Align")
-            self.response_label.append("Asking FSM to stop pupil alignment for " + self.deputy)
+            self.response_label.append("Asking FSM to stop pupil alignment for " + self.deputy +
+                                       " (star tracking, if it is on, goes on: Stop on its Robot Control tab ends that)")
             try:
                 reply = self.fsm_socket.send_command(f"stop_CMalign {self.deputy}")
                 if not self.fsm_socket.connected:

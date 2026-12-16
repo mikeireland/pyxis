@@ -77,6 +77,8 @@ double g_slew_deadline_s = 0.0; // Local fix 2026-12-08, see Globals.h
 bool g_slew_end_idle = false;
 int g_el_dir = 1; // Local fix 2026-12-09, see Globals.h
 bool g_el_dir_set = false;
+const char* g_el_dir_from = "default"; // Local fix 2026-12-16
+double g_offset_time_s = 0.0;
 double steady_seconds() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
@@ -222,6 +224,13 @@ struct RobotControlServer {
         while (az_offset_deg > 180.0) az_offset_deg -= 360.0;
         while (az_offset_deg < -180.0) az_offset_deg += 360.0;
         g_az = az_offset_deg * 3600.0; // Convert back to arcseconds
+        g_offset_time_s = steady_seconds(); // Local fix 2026-12-16, see track()
+        // Offsets of exactly 0,0 are never a measurement: the plate solver sends them to say "stop
+        // turning" (simulated sky switched off, end of PS.simulate), so drop the integral terms too.
+        if (azimuth == 0.0 && altitude == 0.0) {
+            g_ysum = 0.0;
+            g_esum = 0.0;
+        }
         // If the Star Tracker is in waiting state and the robot is tracking, set the robot velocity, set the 
         // target step counts, and set the Star Tracker state to MOVING.
         if ((g_status.st_status == StState::ST_READY_TO_SLEW) && (GLOBAL_SERVER_STATUS == GssState::ROBOT_TRACK)) {    
@@ -499,6 +508,7 @@ struct RobotControlServer {
         }
         g_el_dir = dir;
         g_el_dir_set = true;
+        g_el_dir_from = "command";
         g_esum = 0.0; // the elevation integral was built up with the old direction
         std::cout << "Elevation direction set to " << g_el_dir << std::endl;
         return g_el_dir;
@@ -524,6 +534,11 @@ namespace nlohmann {
             // or a script can see it (the gains could not be read back before).
             {"el_dir", g_el_dir},                             // RC.set_el_dir
             {"el_dir_set", g_el_dir_set},                     // false = still the default, not measured
+            {"el_dir_from", g_el_dir_from},                   // Local fix 2026-12-16: default, config or command
+            // Local fix 2026-12-16: seconds since the last star tracker offsets (-1: none yet), and the
+            // rates (arcsec/s, commanded yaw and altitude) the integral terms have learned.
+            {"offset_age_s", g_offset_time_s > 0.0 ? steady_seconds() - g_offset_time_s : -1.0},
+            {"int_rates", json::array({g_yint*g_ysum, g_eint*g_esum})},
             {"gains", json::array({g_ygain, g_egain, g_yint, g_eint})}, // RC.set_gains: yaw, el, yaw int., el int.
             {"st_offsets", json::array({g_az, g_alt})}        // last star tracker offsets, arcsec (az, alt)
             };

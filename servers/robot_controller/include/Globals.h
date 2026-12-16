@@ -83,7 +83,17 @@ double steady_seconds();
 // telescope leans, so it is measured on the sky (two plate solves around a small goniometer
 // move) and set with RC.set_el_dir. Used by the blind slew and by the closed loop.
 extern int g_el_dir;
-extern bool g_el_dir_set; // true once RC.set_el_dir has been called since this program started
+extern bool g_el_dir_set; // true once the direction is known: "el_dir" in the config file, or RC.set_el_dir
+extern const char* g_el_dir_from; // "default", "config" or "command" (Local fix 2026-12-16)
+
+// Local fix 2026-12-16: closed-loop (ST_SLEW_CLOSE) PI servo, see track().
+extern double g_offset_time_s;           // steady_seconds() when the last star tracker offsets arrived (0: never)
+constexpr double ST_FRESH_S = 3.0;       // the integral terms only grow for this long after each new offset
+constexpr double ST_COAST_MAX_S = 120.0; // without any new offset for this long, stop turning
+constexpr double ST_INT_MAX_ERR = 600.0; // arcsec: larger offsets count as this in the integral terms, so that neither the
+                                         // first approach nor one wrong solve teaches them a rate far from the sky's
+constexpr double ST_YAW_INT_MAX = 120.0; // arcsec/s: largest yaw rate from the integral term (the sky: 78 at altitude 80 deg)
+constexpr double ST_EL_INT_MAX = 30.0;   // arcsec/s: largest elevation rate from the integral term (the sky: at most 12)
 
 // Log filename
 extern std::string g_filename;

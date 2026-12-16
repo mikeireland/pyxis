@@ -20,6 +20,10 @@ struct RobotConfig {
     double y_acc_offset[3] = {0.0, 0.0, 0.0};
     double z_acc_offset[3] = {0.0, 0.0, 0.0};
 
+    // Local fix 2026-12-16: elevation direction (TOML key el_dir): +1 if a rising goniometer step
+    // count raises the altitude, -1 if it lowers it, 0 = not given (RC.set_el_dir must be sent).
+    int el_dir = 0;
+
     // Commander server address, and "Interactive" mode for a local console.
     std::string port = "4200";
     std::string ip = "192.168.1.4";

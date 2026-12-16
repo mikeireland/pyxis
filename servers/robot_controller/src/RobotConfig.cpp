@@ -36,6 +36,16 @@ RobotConfig LoadRobotConfig(const std::string& filename) {
         }
     }
 
+    // Local fix 2026-12-16: optional elevation direction, +1 or -1. Anything else is ignored.
+    if (config["el_dir"]) {
+        double dir = config["el_dir"].value_or(0.0);
+        if (dir == 1.0 || dir == -1.0) {
+            c.el_dir = (int) dir;
+        } else {
+            std::cout << "el_dir in the config file must be 1 or -1; ignored" << std::endl;
+        }
+    }
+
     c.port = config["port"].value_or(c.port);
     c.ip = config["IP"].value_or(c.ip);
     c.mode = config["mode"].value_or(c.mode);

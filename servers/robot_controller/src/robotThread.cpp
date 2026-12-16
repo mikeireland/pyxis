@@ -299,6 +299,11 @@ void translate() {
 	g_status.pitch = 3600*pitch_estimate_filtered_;
 }
 
+// Local fix 2026-12-16: limit val to +-limit.
+double limited(double val, double limit) {
+    return std::max(-limit, std::min(limit, val));
+}
+
 double saturation(double val) {
     if (val > 5000.0) {
         return 5000.0;
@@ -382,13 +387,50 @@ void track() {
 	roll_error = g_config.roll_target - g_status.roll;
 	pitch_error = g_config.pitch_target - g_status.pitch;
 
-	// the constant on the following line is arc-seconds per radian.
 	if (g_status.st_status == StState::ST_SLEW_CLOSE) is_tracking = 1.0;
+
+	// Local fix 2026-12-16: the closed loop as a PI servo that copes with gaps between plate solves.
+	// On 9 December, with a proportional term only, both robots settled 1200-1500" (azimuth) behind
+	// the sky: the robot only turns at the sky's rate if the offset is large enough. An integral
+	// term removes that lag, but the old one also grew while no new offset came in (Navis in the
+	// wind: up to 110 s without a solve), and the proportional term kept acting on the old offset
+	// however far the robot had turned since. Now, between two offsets:
+	//  - the proportional term acts on what should be left of the offset after its own correction,
+	//    offset * exp(-gain * age), so in total it never turns further than the offset measured;
+	//  - the integral term grows for ST_FRESH_S only, then holds, and the robot coasts at the
+	//    rate learned so far, i.e. it goes on following the sky;
+	//  - after ST_COAST_MAX_S without any offset the robot stops turning.
+	static double last_pass_s = 0.0;
+	static bool coast_reported = false;
+	double now_s = steady_seconds();
+	double dt = limited(now_s - last_pass_s, 0.01); // s; about 0.001. Not more than 0.01 after a pause
+	last_pass_s = now_s;
+	double yaw_closed = 0.0, el_closed = 0.0;
+	if (is_tracking > 0.0) {
+		double age = now_s - g_offset_time_s;
+		double az_left = (g_az + g_az_off)*exp(-std::abs(g_ygain)*age);
+		double alt_left = (g_alt + g_alt_off)*exp(-std::abs(g_egain)*age);
+		if (age < ST_FRESH_S) {
+			g_ysum += dt*limited(az_left, ST_INT_MAX_ERR);
+			g_esum += dt*limited(alt_left, ST_INT_MAX_ERR);
+			if (g_yint != 0.0) g_ysum = limited(g_ysum, ST_YAW_INT_MAX/std::abs(g_yint));
+			if (g_eint != 0.0) g_esum = limited(g_esum, ST_EL_INT_MAX/std::abs(g_eint));
+		}
+		if (age < ST_COAST_MAX_S) {
+			yaw_closed = g_ygain*az_left + g_yint*g_ysum;
+			el_closed = g_egain*alt_left + g_eint*g_esum;
+			coast_reported = false;
+		} else if (!coast_reported) {
+			std::cout << "WARNING: no star tracker offsets for " << ST_COAST_MAX_S
+				<< " s in ST_SLEW_CLOSE: no longer turning until new ones arrive." << std::endl;
+			coast_reported = true;
+		}
+	}
 	// Local fix 2026-12-09: g_el_dir (+1/-1, RC.set_el_dir) is the measured sense of the goniometer.
 	// With it set correctly a POSITIVE elevation gain closes the loop; with the default +1 this
 	// line is what it always was.
 	double elevation_target = ARCSEC_TO_RAD*saturation(g_vel.el +
-		is_tracking*g_el_dir*(g_egain*(g_alt+g_alt_off) + g_eint*g_esum));
+		g_el_dir*el_closed);
 	velocity_target.x = 0.001*g_vel.velocity*g_vel.x;
 	velocity_target.y = 0.001*g_vel.velocity*g_vel.y;
 	velocity_target.z = 0.001*g_vel.velocity*g_vel.z;
@@ -400,18 +442,9 @@ void track() {
 	
 	// Create a yaw velocity based on the target yaw velocity "yaw" and a PI servo loop
 	// based on the g_az. 
-	angle_target.z = ARCSEC_TO_RAD*saturation(g_vel.yaw + 
-		is_tracking*(g_ygain*(g_az + g_az_off) + g_yint*g_ysum));
-	
-	// This is an integral term, i.e. a sum.
-	// Local fix 2026-12-08: only while the closed loop is on. Before, the sums grew all the
-	// time in ROBOT_TRACK (levelling, waiting in READY_TO_SLEW) from a stale offset - g_alt
-	// starts at 60" - and the whole sum was applied the moment tracking started.
-	if (is_tracking > 0.0) {
-		g_esum += 0.001*(g_alt + g_alt_off);
-		g_ysum += 0.001*(g_az + g_az_off);
-	}
-				
+	// (yaw_closed and the integral sums are worked out above, only while the closed loop is on.)
+	angle_target.z = ARCSEC_TO_RAD*saturation(g_vel.yaw + yaw_closed);
+
 	// This requests accelerations and step counts (other parts commented out)
 	RequestAccelerations();
 	RequestStepCounts();

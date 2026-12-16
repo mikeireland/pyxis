@@ -45,6 +45,12 @@ int main(int argc, char* argv[]) {
 
     // Load the settings (levelling gains and targets, accelerometer offsets, server address)
     g_config = LoadRobotConfig(config_file);
+    if (g_config.el_dir != 0) { // Local fix 2026-12-16
+        g_el_dir = g_config.el_dir;
+        g_el_dir_set = true;
+        g_el_dir_from = "config";
+        cout << "Elevation direction " << g_el_dir << " from the config file" << endl;
+    }
     string port = g_config.port;
     string IP = g_config.ip;
 
