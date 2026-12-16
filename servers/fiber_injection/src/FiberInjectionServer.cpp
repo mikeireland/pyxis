@@ -690,6 +690,7 @@ struct FiberInjection: FLIRCameraServer{
     */
     string setTargetTo(int index, double x, double y){
         if (index != 1 && index != 2) return "Target NOT changed: index must be 1 (Dextra) or 2 (Sinistra)";
+        if (GLOB_WIDTH_MAX <= 0) return "Target NOT changed: connect the camera first"; // the size of the sensor is not known yet
         if (!(x >= 20.0 && x <= GLOB_WIDTH_MAX - 20.0 && y >= 20.0 && y <= GLOB_HEIGHT_MAX - 20.0))
             return "Target NOT changed: not on the sensor";
         injection_centroids &c = (index == 1) ? GLOB_FI_DEXTRA_CENTROIDS : GLOB_FI_SINISTRA_CENTROIDS;
