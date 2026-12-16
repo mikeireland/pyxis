@@ -705,16 +705,17 @@ solves or in the LED positions no longer pause it.
 **State machine**: one status request without an answer within 1 s put a tracking robot through a full reset (RC.stop, gains
 zero), which also ended search and lock. Now the robot goes on tracking, the server is asked again for 30 s, and a plate
 solver that stopped is started again without touching the robot. A robot that somebody else stopped is shown as STOP instead
-of SLEW_CLOSE. A stop is repeated until the robot controller confirms it. `goto_range` is refused while the deputy tracks.
+of SLEW_CLOSE. A stop that the robot
+controller does not confirm at once is repeated until it does. `goto_range` is refused while the deputy tracks.
 
 **Plate solver**: goes on for 20 s without an answer from camera or robot, and with the last target if the target server does
 not answer or has forgotten it (0, 0), instead of reporting DISCONNECTED at once.
 
-**Robot controller** (C++, not built on Linux yet): on 9 December at 21:10 Sinistra's loop was restarted by the watchdog, did not
+**Robot controller** (C++): on 9 December at 21:10 Sinistra's loop was restarted by the watchdog, did not
 recognise its motor board (asked for its ID once, got an old reply), went on without any board and levelled and turned on
 nonsense readings. Now the old replies are thrown away and the ID is asked for up to ten times; without the
 board the loop waits and looks again instead of running; if the board is silent for 0.5 s it is looked for again (a blind
-slew is given up, closed-loop tracking goes on); accelerometer readings that cannot be true for 0.3 s stop tracking. The closed
+slew is given up, closed-loop tracking goes on); accelerometer readings that cannot be true, random ones included, for 0.3 s stop tracking. The closed
 loop is limited to 600"/s and 300"/s, so one wrong solve cannot throw the robot. `RC.status` has `link` and `fault`.
 
 **Small things**: SIMBAD falls back to the mirrors in the GUI and in `pyxis_night.py`; the FI targets drawn in the GUI are
@@ -734,7 +735,14 @@ Tested, **none of it on the real robots or the sky**:
   side (stops after a few seconds, 0.7 degrees the wrong way, and says what to change), somebody else's `RC.stop`, a stop without an
   answer, star outside 4 rings (found with 8), no light from the fibre (says so, puts target and camera back).
   In this simulation the star tracker does not see the jitter (10" rms, slower than 0.3 Hz) and pupil errors cost no light.
-- `FI.set_target` has only been read, not compiled.
+- The Linux builds on Navis, in a test folder, on test ports, with fake boards and cameras:
+  - `robot_driver`: the cases above, and the loop hanging again and again with replies on their way: in 33 restarts by the watchdog the
+    old program lost the board 17 times and then showed a roll of exactly 90 degrees, as on 9 December; the new one 0 times.
+  - `FI.set_target`: the star follows the target to 0.05 pixels while the servo runs; bad values are refused.
+  - The tracking test of 7j with the new robot controller, state machine and plate solver: 13 of 13.
+  - Tracking, search, coarse and fine lock and `FS.fibre` with the compiled servers: two runs, the
+    fibre found every time, to 0.05 to 0.5 pixels; 87 % and 86 % of the light went in with 3" of jitter, 72 % and 60 % with Sinistra's
+    jitter of 9 December (calm part), 36 % and 25 % (windy part).
 
 ## 8. Still open / not verified
 
