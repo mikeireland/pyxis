@@ -1095,7 +1095,9 @@ class FSM:
             rc.socket.send_command("", rcvtimeo=300) # reconnect now, do not wait for the next status check
             if rc.socket.connected:
                 rc.socket.client.RCVTIMEO = rc.socket.TIMEOUT
-        if rc.socket.connected:
+        for again in (True, False): # look, stop, and look at once whether that has worked
+            if not rc.socket.connected:
+                break
             try:
                 tracking = json.loads(rc.socket.send_command("RC.status")).get("loop_status") == 4
             except Exception:
@@ -1103,8 +1105,9 @@ class FSM:
             if not tracking:
                 del self.st_stop_pending[robot]
                 return
-            rc.socket.send_command("RC.stop")
-            rc.socket.send_command("RC.set_st 0")
+            if again and rc.socket.connected:
+                rc.socket.send_command("RC.stop")
+                rc.socket.send_command("RC.set_st 0")
         p["n"] += 1
         p["t"], p["wait"] = time.time(), 1.0
         if p["n"] in (1, 5):
