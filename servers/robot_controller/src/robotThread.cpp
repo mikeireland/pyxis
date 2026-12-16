@@ -25,6 +25,29 @@ bool GLOBAL_STATUS_CHANGED = false;
 // A pointer to the teensy port, which is used to communicate with the Teensy
 Comms::TeensyLink *teensy_port=nullptr;
 
+// 2026-12-17, see Globals.h
+const char* g_link = "not started";
+std::string g_fault = "";
+static double g_driving_since_s = 0.0;  // steady_seconds() when the loop last began to talk to the board
+
+// The board's readings in the last pass make sense: at least two accelerometers measure about 1 g and the
+// robot stands within 15 degrees of upright.
+static bool ReadingsPlausible();
+
+// Stop turning and levelling by itself, and say why.
+static void AbortTracking(const std::string& why) {
+	std::cout << "ERROR: " << why << ". Tracking stopped, velocities zero." << std::endl;
+	std::lock_guard<std::mutex> lock(GLOB_STATUS_LOCK);
+	g_fault = why;
+	g_vel = g_zero_vel;
+	g_ygain = g_egain = g_yint = g_eint = 0.0;
+	g_ysum = g_esum = 0.0;
+	g_nudge.active = false;
+	g_slew_end_idle = false;
+	g_status.st_status = StState::ST_IDLE;
+	GLOBAL_SERVER_STATUS = GssState::ROBOT_TRANSLATE; // goes on sending zero velocities
+}
+
 // Timing. Is all of this needed?
 auto time_point_start = steady_clock::now();
 auto time_point_current = steady_clock::now();
@@ -57,6 +80,16 @@ void PassAccelBytesToLeveller() {
 		latest[k]->y = AccelerationBytesToPhysicalDouble(a.y[0], a.y[1]);
 		latest[k]->z = -AccelerationBytesToPhysicalDouble(a.z[0], a.z[1]);
 	}
+}
+
+static bool ReadingsPlausible() {
+	int upright = 0;
+	for (const Doubles* a : {&leveller.acc0_latest_measurements_, &leveller.acc1_latest_measurements_,
+							 &leveller.acc2_latest_measurements_}) {
+		const double g = sqrt(a->x*a->x + a->y*a->y + a->z*a->z); // m/s^2
+		if (g > 6.0 && g < 14.0) upright++;
+	}
+	return upright >= 2 && std::abs(pitch_estimate_filtered_) < 15.0 && std::abs(roll_estimate_filtered_) < 15.0;
 }
 
 void UpdateStepCounts(){
@@ -372,6 +405,21 @@ void track() {
 
 	// Update the step counts from the Teensy.
 	UpdateStepCounts();
+
+	// 2026-12-17: do not level or turn on readings that cannot be true (Sinistra, 9 December 21:10).
+	static double plausible_s = 0.0, last_check_s = 0.0;
+	const double checked_s = steady_seconds();
+	const bool plausible = ReadingsPlausible();
+	if (plausible || checked_s - g_driving_since_s < BAD_READINGS_S || checked_s - last_check_s > 0.1) {
+		plausible_s = checked_s;
+	}
+	last_check_s = checked_s;
+	if (checked_s - plausible_s > BAD_READINGS_S) {
+		AbortTracking("the accelerometer readings make no sense (roll " + std::to_string(3600*roll_estimate_filtered_)
+			+ "\", pitch " + std::to_string(3600*pitch_estimate_filtered_) + "\")");
+		translate(); // sends the zero velocities
+		return;
+	}
 	
 	// Now that we have updated steps, if we are in ST_SLEW_BLIND, lets see if we are close enough to the target.
 	if (g_status.st_status == StState::ST_SLEW_BLIND) {
@@ -423,6 +471,7 @@ void track() {
 	g_status.pitch = 3600*pitch_estimate_filtered_;
 	roll_error = g_config.roll_target - g_status.roll;
 	pitch_error = g_config.pitch_target - g_status.pitch;
+	if (!plausible) roll_error = pitch_error = 0.0; // 2026-12-17: do not level on these
 
 	if (g_status.st_status == StState::ST_SLEW_CLOSE) is_tracking = 1.0;
 
@@ -454,8 +503,8 @@ void track() {
 			if (g_eint != 0.0) g_esum = limited(g_esum, ST_EL_INT_MAX/std::abs(g_eint));
 		}
 		if (age < ST_COAST_MAX_S) {
-			yaw_closed = g_ygain*az_left + g_yint*g_ysum;
-			el_closed = g_egain*alt_left + g_eint*g_esum;
+			yaw_closed = limited(g_ygain*az_left + g_yint*g_ysum, ST_YAW_MAX);
+			el_closed = limited(g_egain*alt_left + g_eint*g_esum, ST_EL_MAX);
 			coast_reported = false;
 		} else if (!coast_reported) {
 			std::cout << "WARNING: no star tracker offsets for " << ST_COAST_MAX_S
@@ -554,6 +603,41 @@ void unambig() {
 This is the main robot loop, that has an interior loop that is run about every 
 milli-second, which is forked as a thread from the RobotControlServer's start_robot_loop 
 */
+static void KeepAlive() {
+	alive_counter++;
+}
+
+// 2026-12-17: look for the board until it is there. Nothing can be sent to the motors meanwhile: the board goes on
+// with the last velocities it was given, so this has to be quick, and a blind slew, which counts its steps, must
+// not go on as if nothing had happened.
+static void FindBoard() {
+	g_link = "searching for the board";
+	const double t0 = steady_seconds();
+	bool said = false;
+	for (int tries = 1; !teensy_port->Search(); ++tries) {
+		if (GLOBAL_SERVER_STATUS == GssState::ROBOT_DISCONNECT) return;
+		if (!said) {
+			std::lock_guard<std::mutex> lock(GLOB_STATUS_LOCK);
+			g_fault = "the motor board does not answer. It keeps the last velocities: if the robot moves, switch the motor power off";
+			std::cout << "ERROR: " << g_fault << std::endl;
+			said = true;
+		}
+		// half a second; later 3 s, because asking for the ID disturbs the auxiliary board's own server
+		for (int k = 0; k < (tries < 5 ? 25 : 150); ++k) {
+			if (GLOBAL_SERVER_STATUS == GssState::ROBOT_DISCONNECT) return;
+			KeepAlive();
+			usleep(20000);
+		}
+	}
+	g_link = "ok";
+	g_driving_since_s = steady_seconds();
+	std::cout << "Motor board found after " << g_driving_since_s - t0 << " s" << std::endl;
+	if (said) {
+		std::lock_guard<std::mutex> lock(GLOB_STATUS_LOCK);
+		g_fault = "";
+	}
+}
+
 int robot_loop() {
     // Initialise the communication port to the Teensy
     // Local fix 2026-12-07: when the watchdog cancels this thread (or cancels it during the
@@ -563,12 +647,20 @@ int robot_loop() {
     // the server stopped answering. Close the previous loop's port here, once the new one
     // is open. The old object itself is not deleted, because the command thread
     // (MoveSingleActuator/MoveSingleMotor) may still be holding the pointer.
+    // 2026-12-17: close the old port first. With both open, the new one could get the rest of a reply meant for the
+    // old one; and while the board was looked for a second time its port was still taken.
+    Comms::TeensyLink::while_waiting_ = KeepAlive;
     Comms::TeensyLink *old_port = teensy_port;
-    teensy_port = new Comms::TeensyLink(128);
     if (old_port != nullptr && old_port->teensy_ >= 0) {
-        close(old_port->teensy_);
+        int fd = old_port->teensy_;
         old_port->teensy_ = -1;
+        close(fd);
     }
+    g_link = "searching for the board";
+    teensy_port = new Comms::TeensyLink(128);
+    if (teensy_port->Connected()) g_link = "ok";
+    else FindBoard();
+    g_driving_since_s = steady_seconds();
 
 	// Reset the loop counter
 	loop_counter = 0;
@@ -595,6 +687,19 @@ int robot_loop() {
 		}
 		time_point_current = steady_clock::now();
 		global_timepoint = duration_cast<microseconds>(time_point_current-time_point_start).count();
+
+		// 2026-12-17: the board must answer while it is being driven (in ROBOT_IDLE it is not spoken to)
+		if (GLOBAL_SERVER_STATUS == GssState::ROBOT_IDLE || GLOBAL_SERVER_STATUS == GssState::ROBOT_DISCONNECT) {
+			g_driving_since_s = steady_seconds();
+		} else if (steady_seconds() - std::max(teensy_port->LastDataTime(), g_driving_since_s) > LINK_MAX_SILENCE_S) {
+			std::cout << "ERROR: no readings from the motor board for " << LINK_MAX_SILENCE_S << " s, looking for it again" << std::endl;
+			FindBoard();
+			if (g_status.st_status == StState::ST_SLEW_BLIND && GLOBAL_SERVER_STATUS == GssState::ROBOT_TRACK) {
+				AbortTracking("the motor board was lost during a blind slew");
+			}
+			std::lock_guard<std::mutex> lock(GLOB_STATUS_LOCK);
+			g_nudge.active = false; // it counts steps, and the board may have started again from zero
+		}
 
 		switch(GLOBAL_SERVER_STATUS) {
 			case GssState::ROBOT_IDLE:
@@ -631,5 +736,6 @@ int robot_loop() {
 	teensy_port->ClosePort();
     delete teensy_port;
     teensy_port = nullptr; // Local fix 2026-12-07: so that the next robot_loop does not close it again
+    g_link = "not started";
     return 0;
 }

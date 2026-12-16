@@ -43,6 +43,9 @@ struct Status {
     // -1: the firmware does not report them (version < 3); -2: no reading yet;
     // 0-3: bit 0 = pin 15 high, bit 1 = pin 17 high. Read only: nothing acts on it.
     int gonio_limits = -1;
+    // 2026-12-17: copies of g_link and g_fault (below), made under the lock when the status is asked for
+    const char* link = "";
+    std::string fault;
 };
 
 // The header for robotThread.cpp, which contains the main robot loop
@@ -53,6 +56,11 @@ extern Velocities g_vel, g_zero_vel;
 
 extern Status g_status;
 extern std::mutex GLOB_STATUS_LOCK;
+// 2026-12-17: the board that drives the motors, and why the robot last stopped by itself (both in RC.status).
+extern const char* g_link;      // "not started", "ok", "searching for the board"
+extern std::string g_fault;     // "" if nothing is wrong; guarded by GLOB_STATUS_LOCK
+constexpr double LINK_MAX_SILENCE_S = 0.5;  // no readings for this long while driving: look for the board again
+constexpr double BAD_READINGS_S = 0.3;      // readings that make no sense for this long: stop tracking
 void MoveSingleActuator(int actuator_index, double velocity);
 void MoveSingleMotor(int motor_index, double velocity);
 
@@ -94,6 +102,10 @@ constexpr double ST_INT_MAX_ERR = 600.0; // arcsec: larger offsets count as this
                                          // first approach nor one wrong solve teaches them a rate far from the sky's
 constexpr double ST_YAW_INT_MAX = 120.0; // arcsec/s: largest yaw rate from the integral term (the sky: 78 at altitude 80 deg)
 constexpr double ST_EL_INT_MAX = 30.0;   // arcsec/s: largest elevation rate from the integral term (the sky: at most 12)
+// 2026-12-17: largest closed-loop rates. An offset of 1800" (the most when it starts) asks for 90"/s; a wrong solve
+// tens of degrees off asked for 5000"/s.
+constexpr double ST_YAW_MAX = 600.0;
+constexpr double ST_EL_MAX = 300.0;
 
 // Local fix 2026-12-16: RC.nudge, a small extra turn on top of the closed loop (ST_SLEW_CLOSE), for the
 // search for the star on the fibre injection camera. See nudge() and track(). All in arcsec, seconds.

@@ -2,48 +2,82 @@
 #include "TeensyLink.h"
 #include <iostream>
 #include <iomanip>
+#include <chrono>
 
 using namespace Comms;
 
 int TeensyLink::max_packet_size_ = 128; 
+void (*TeensyLink::while_waiting_)() = nullptr;
 
 //Class constructor to sets up the serial connection to the teensy correctly
 //We also zero all of the input registers
-TeensyLink::TeensyLink(int device_id_target) {
+TeensyLink::TeensyLink(int device_id_target) : device_id_target_(device_id_target) {
     BuildIncomingTable();
+    Search();
+}
 
-    //Open comms with the first teensy we can find
-    OpenPort();
+void TeensyLink::Wait(int microseconds) {
+    if (while_waiting_ != nullptr) while_waiting_();
+    usleep(microseconds);
+}
 
-    //ID the opened teensy
-    Request(ID);
-    SendAllRequests();
-	usleep(2000);
-	ReadMessage();
-	ReadMessage();
-	printf("Device ID: %u\n",device_id_);
-	printf("Device Firmware Version: %u\n",device_firmware_v_);
-
-    //If it is wrong we close it and search the rest of the device files
-	while((device_id_ != device_id_target) && (device_file_index_ < 16)){
-		//ID the teensy
-		if (close(teensy_) != 0) {
+// 2026-12-17. On 9 December Sinistra's board was asked for its ID once, right after the loop before had been
+// cancelled in the middle of talking to it. What came back was left over from that, not the ID, so the board was
+// passed over, the robot loop ran without any board, and the robot was levelled and turned on readings that were
+// nonsense (roll exactly 90 degrees, step counts of 2 thousand million). So: throw away what is left over, ask
+// several times, and if the board is not there leave no port open.
+bool TeensyLink::Search() {
+    if (teensy_ >= 0) {
+        close(teensy_);
+        teensy_ = -1;
+    }
+    for (device_file_index_ = 0; device_file_index_ < 16; ) {
+        OpenPort();     // the next one that can be opened
+        if (teensy_ < 0) break;
+        const bool found = Identify();
+        printf("Device ID: %u\n",device_id_);
+        printf("Device Firmware Version: %u\n",device_firmware_v_);
+        if (found) {
+            last_data_s_ = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+            return true;
+        }
+        if (close(teensy_) != 0) {
             printf("Error %i from close: %s\n", errno, strerror(errno));
-            }
-		printf("succeeded closing\n");
-		teensy_ = -1;
-		OpenPort();
-		while (!ReadMessage()) {
-		    usleep(10);
-		}
-		Request(ID);
-		SendAllRequests();
-	usleep(2000);
-	ReadMessage();
-	ReadMessage();
-		printf("Device ID: %u\n",device_id_);
-		printf("Device Firmware Version: %u\n",device_firmware_v_);
-	}
+        } else {
+            printf("succeeded closing\n");
+        }
+        teensy_ = -1;
+    }
+    device_id_ = 0;
+    device_firmware_v_ = 0;
+    printf("WARNING: teensy could not be found\n");
+    return false;
+}
+
+// Is the board on the open port the one we want?
+bool TeensyLink::Identify() {
+    unsigned char other = 0;
+    for (int attempt = 0; attempt < 10; ++attempt) {
+        tcflush(teensy_, TCIFLUSH);
+        Wait(2000);     // replies that were still on their way
+        for (int k = 0; k < 50 && ReadMessage() == 0; ++k) {}
+        ClearRequestBuff();
+        ClearWriteBuff();
+        device_id_ = 0;
+        device_firmware_v_ = 0;
+        Request(ID);
+        SendAllRequests();
+        for (int k = 0; k < 10 && device_id_ == 0; ++k) {
+            Wait(1000);
+            ReadMessage();
+        }
+        if (device_id_ == device_id_target_) return true;
+        if (device_id_ != 0) {
+            if (device_id_ == other) return false; // the same other board twice
+            other = device_id_;
+        }
+    }
+    return false;
 }
 
 void TeensyLink::OpenPort() {
@@ -53,8 +87,11 @@ void TeensyLink::OpenPort() {
         sprintf(device_file_buffer,"/dev/ttyACM%d",device_file_index_);
         teensy_ = open(device_file_buffer,O_RDWR);
 
+        // Fix 2026-12-17: go on with the next one, instead of setting up a port that is not open
         if(teensy_ < 0) {
-            printf("Error %i from open: %s\n", errno, strerror(errno));
+            if (errno != ENOENT) printf("Error %i from open %s: %s\n", errno, device_file_buffer, strerror(errno));
+            device_file_index_ = device_file_index_ + 1;
+            continue;
         }
 
         // Read in existing settings, and handle any error
@@ -109,9 +146,6 @@ void TeensyLink::OpenPort() {
 
         device_file_index_ = device_file_index_ + 1;
     }
-    if(device_file_index_ == 16) {
-        printf("WARNING: teensy could not be found\n");
-    }
 }
 
 //Closes the communication with the teensy
@@ -123,7 +157,11 @@ void TeensyLink::ClosePort() {
 
 void TeensyLink::WriteMessage() {
     memcpy(last_pack_, write_buffer_, sizeof(write_buffer_));
-    write(teensy_,write_buffer_,sizeof(write_buffer_));
+    if (teensy_ >= 0) {
+        // a failed write shows as missing replies (LastDataTime)
+        ssize_t written = write(teensy_,write_buffer_,sizeof(write_buffer_));
+        (void) written;
+    }
     ClearWriteBuff();
 }
 
@@ -172,7 +210,9 @@ void TeensyLink::PrintBuffer(const char* label, const unsigned char* buffer) {
 // Returns 1 if nothing was read, 0 otherwise.
 int TeensyLink::ReadMessage() {
     ClearReadBuff();
-    read(teensy_,&read_buffer_,sizeof(read_buffer_));
+    if (teensy_ < 0 || read(teensy_,&read_buffer_,sizeof(read_buffer_)) <= 0) {
+        return 1;
+    }
     if (!read_buffer_[0]){
         return 1;
     }
@@ -189,6 +229,7 @@ int TeensyLink::ReadMessage() {
                 break;
             }
             memcpy(f->dest, &read_buffer_[i+1], f->length);
+            last_data_s_ = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
             // Error check for the three levelling accelerometers: print the packet
             // if an x reading is below -4 m/s^2.
             if (f->accelerometer >= 0 && f->accelerometer < 3) {

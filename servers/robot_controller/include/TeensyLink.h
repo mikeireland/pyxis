@@ -49,6 +49,15 @@ namespace Comms
         public:
             TeensyLink(int device_id_target);
 
+            // 2026-12-17: look for the board (again) on all ports. Returns true if it was found;
+            // otherwise no port is open (teensy_ < 0) and nothing is sent or received.
+            bool Search();
+            bool Connected() const { return teensy_ >= 0; }
+            // steady_clock seconds when the last reading arrived from the board, 0 if none did
+            double LastDataTime() const { return last_data_s_; }
+            // Called while Search() waits (the robot loop's watchdog must not take it for a hang)
+            static void (*while_waiting_)();
+
             static int max_packet_size_;
             int packet_size_;
             void OpenPort();
@@ -83,6 +92,11 @@ namespace Comms
             int device_file_index_ = 0;
 
         private:
+            int device_id_target_;
+            double last_data_s_ = 0.0;
+            bool Identify();
+            static void Wait(int microseconds);
+
             // Where the payload of each incoming data reply is stored.
             struct IncomingField
             {

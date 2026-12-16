@@ -147,6 +147,7 @@ struct RobotControlServer {
     int start_robot_loop() {
         GLOBAL_SERVER_STATUS = GssState::ROBOT_IDLE;
         GLOBAL_STATUS_CHANGED = true;
+        { std::lock_guard<std::mutex> lock(GLOB_STATUS_LOCK); if (std::string(g_link) != "searching for the board") g_fault = ""; } // 2026-12-17
         // If the watchdog (and so the robot loop) is already running, only reset to ROBOT_IDLE.
         // Check the thread itself, not the state: RC.stop or RC.translate can set the state
         // before the loop has ever been started. disconnect() joins the thread, so after a
@@ -354,8 +355,7 @@ struct RobotControlServer {
     }
     
     void track_robot(double vel, double x_val, double y_val, double z_val, double roll_val, double pitch_val, double yaw_val, double el_val) {
-        g_vel.velocity = vel;
-        g_vel.velocity = vel;
+        { std::lock_guard<std::mutex> lock(GLOB_STATUS_LOCK); if (std::string(g_link) != "searching for the board") g_fault = ""; } // 2026-12-17
         g_vel.velocity = vel;
         g_vel.x = x_val;
         g_vel.y = y_val;
@@ -463,6 +463,8 @@ struct RobotControlServer {
         // Other parts of the status are already changed as they are updated in the robot loop.
         g_status.loop_counter = loop_counter;
         g_status.loop_status = GLOBAL_SERVER_STATUS;
+        g_status.link = g_link;
+        g_status.fault = g_fault;
         // Unlock is automatic when going out of scope
         return g_status;
 	}
@@ -566,6 +568,7 @@ namespace nlohmann {
             {"st_status", static_cast<int>(L.st_status)},     // RC ST number
             {"st_state", to_string(L.st_status)},             // RC ST name
             {"gonio_limits", L.gonio_limits},                 // Local fix 2026-12-08
+            {"link", L.link}, {"fault", L.fault},             // 2026-12-17: the motor board; why the robot stopped by itself
             // Local fix 2026-12-09: what the tracking loop is working with, so that an operator
             // or a script can see it (the gains could not be read back before).
             {"el_dir", g_el_dir},                             // RC.set_el_dir
