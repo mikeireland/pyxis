@@ -48,10 +48,52 @@ class FICameraWidget(BaseFLIRCameraWidget):
         hbox.addWidget(self.SinistraTT_button)
         self.sidePanel.addLayout(hbox)
 
+        # 2026-12-16: how the tip/tilt servo is doing
+        self.tt_label = QLabel("T/T: off", self)
+        self.tt_label.setWordWrap(True)
+        self.tt_label.setFixedWidth(290)
+        self.sidePanel.addWidget(self.tt_label)
+        self.tt_timer = QTimer(self)
+        self.tt_timer.timeout.connect(self.tiptilt_poll)
+        self.tt_timer.start(self.SEARCH_POLL)
+
         self.add_search_buttons(config, IP)
 
         self.feed_window.binning_button.setChecked(False)
         self.feed_window.set_binning()
+
+    def tiptilt_poll(self):
+        """Once a second while this tab is on screen: state of the servo, also if it was switched on elsewhere."""
+        if not self.isVisible() or not self.Connect_button.isChecked():
+            return
+        try:
+            s = json.loads(self.socket.send_command("FI.tiptilt_status", rcvtimeo=300))
+            flag = s["flag"]
+        except Exception:   # busy, not answering, or an old server
+            return
+        self.tiptilt_show(s)
+        self.DextraTT_button.setChecked(bool(flag & 1))
+        self.SinistraTT_button.setChecked(bool(flag & 2))
+
+    def tiptilt_show(self, s):
+        lines = []
+        for name in ("Dextra", "Sinistra"):
+            d = s[name]
+            if not d["on"]:
+                continue
+            if d["found"] == 0:
+                text = "no star (%s), piezos not moving" % (d["why"] or "--")
+            else:
+                text = "%s, %.1f px from the target" % ("LOCKED" if d["locked"] else "not locked", d["rms_px"])
+                if d["found"] < 0.9:
+                    text += ", star in only %.0f %% of the images" % (100*d["found"])
+                if d["at_limit"] > 0.1:
+                    text += ", piezos at the end of their range"
+            volts = [v for v in d["volts"] if v is not None]
+            lines.append("%s T/T: %s%s" % (name, text, " (%.0f, %.0f V)" % tuple(volts) if len(volts) == 2 else ""))
+        if s["flag"] and s["chief_aux_error"]:
+            lines.append("Chief Aux server: %s" % s["chief_aux_error"])
+        self.tt_label.setText("\n".join(lines) or "T/T: off")
 
     # ------------------------------------------------------------------------------------------
     # 2026-12-16: spiral search for the star (servers/fi_search/fi_search.py on Navis, port 4140).
@@ -177,6 +219,8 @@ class FICameraWidget(BaseFLIRCameraWidget):
             e = hold.get("error_px")
             text += " for %.0f s, %s from the target" % (hold.get("seconds", 0),
                     "%.0f px" % ((e[0]**2 + e[1]**2)**0.5) if e else "--")
+            if (s.get("fine") or {}).get("on"):
+                text += " without the piezos (fine lock on)"
         elif running and s.get("points"):
             text += " %d/%d, %.0f s" % (s.get("point", 0), s["points"], s.get("seconds", 0))
         if s.get("note"):

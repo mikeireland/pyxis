@@ -4,6 +4,7 @@
 #include <commander/commander.h>
 #include <time.h>
 #include <cstdlib>
+#include <cmath>
 #include "SerialPort.h"
 #include "chiefAuxGlobals.hpp"
 
@@ -56,6 +57,14 @@ struct piezoStatus{
 };
 
 /*
+2026-12-16: where the tip/tilt piezos are, without talking to the Teensy. Reply of
+receiveRelativeTipTiltPos, centreTipTilt and getTipTilt.
+*/
+struct tipTiltStatus{
+    double DextraX_V, DextraY_V, SinistraX_V, SinistraY_V;
+};
+
+/*
 Struct to hold all relevant status information
 */
 struct status{
@@ -83,6 +92,8 @@ int32_t SDC_step_count;
 double V_max = 100.0;
 double V_min = -12.0;
 double V_diff = V_max - V_min;
+double V_centre = 0.5*(V_max + V_min); // 44 V: the tip/tilt lenses can go equally far both ways
+const double V_to_um = 1.313333333; // tip/tilt piezos
 
 
 // Chief Auxillary server
@@ -192,7 +203,6 @@ struct ChiefAuxServer {
             
             //double um_to_V = 0.7614213197969543;
             //double voltage = um_to_V*um-15;
-            double V_to_um = 1.313333333;
             double um = V_to_um*(voltage - V_min);
 
             string ret_msg_tmp; 
@@ -239,11 +249,13 @@ struct ChiefAuxServer {
         Spos - Sinistra differential position to move (centroid struct of x and y)
         gain - gain of the proportional controller
     Output:
-        returns a status message
+        returns the new voltages (2026-12-16; was a text with the changes)
     */
-    string receiveRelativeTipTiltPos(centroid Dpos, centroid Spos, double gain){
+    tipTiltStatus receiveRelativeTipTiltPos(centroid Dpos, centroid Spos, double gain){
 
-        string ret_msg;
+        // Fix 2026-12-16: one NaN would stay in the voltages for ever
+        if (!std::isfinite(Dpos.x + Dpos.y + Spos.x + Spos.y + gain)) return getTipTilt();
+
         // Convert pixel differential position to voltage movement (including proportional gain)
         double px_to_um = 1.725; 
         double um_to_V = 0.7614213197969543;
@@ -255,15 +267,7 @@ struct ChiefAuxServer {
         double Sx = cos(Sinistra_angle)*Spos.x - sin(Sinistra_angle)*Spos.y;
         double Sy = sin(Sinistra_angle)*Spos.x + cos(Sinistra_angle)*Spos.y;
 
-        cout << Dpos.x << endl;
-        cout << Dpos.y << endl;
-
         // Set values
-        PPV.DextraX_um += px_to_um*Dx;
-        PPV.DextraY_um += px_to_um*Dy;
-        PPV.SinistraX_um += px_to_um*Sx;
-        PPV.SinistraY_um += px_to_um*Sy;
-
         PPV.DextraX_V += conversion*Dx;
         PPV.DextraY_V += conversion*Dy;
         PPV.SinistraX_V += conversion*Sx;
@@ -295,11 +299,42 @@ struct ChiefAuxServer {
         }
 
         // Send values
+        updateTipTiltMicrons();
         sendPiezoVals(PPV);
         
-        ret_msg = to_string(conversion*Dx) + " dx, " + to_string(conversion*Dy) + " dy, " + to_string(conversion*Sx) + " sx, " + to_string(conversion*Sy) + " sy";
-        
-        return ret_msg;
+        return getTipTilt();
+    }
+
+    /*
+    2026-12-16: put the tip/tilt piezos in the middle of their range. They start at the bottom
+    (-12 V), where the servo can only push the spot one way. Going from there to the middle moves
+    the spot on the fibre injection camera by about 50 pixels, so do it before looking for the star.
+    Inputs:
+        which - 1 for Dextra, 2 for Sinistra, 3 for both
+    */
+    tipTiltStatus centreTipTilt(int which){
+        if (which & 1) PPV.DextraX_V = PPV.DextraY_V = V_centre;
+        if (which & 2) PPV.SinistraX_V = PPV.SinistraY_V = V_centre;
+        if (which & 3){
+            updateTipTiltMicrons();
+            sendPiezoVals(PPV);
+        }
+        return getTipTilt();
+    }
+
+    /*
+    2026-12-16: the tip/tilt voltages last sent to the Teensy
+    */
+    tipTiltStatus getTipTilt(){
+        return tipTiltStatus{PPV.DextraX_V, PPV.DextraY_V, PPV.SinistraX_V, PPV.SinistraY_V};
+    }
+
+    // Fix 2026-12-16: the servo used to add up microns that ignored its gain and the limits
+    void updateTipTiltMicrons(){
+        PPV.DextraX_um = V_to_um*(PPV.DextraX_V - V_min);
+        PPV.DextraY_um = V_to_um*(PPV.DextraY_V - V_min);
+        PPV.SinistraX_um = V_to_um*(PPV.SinistraX_V - V_min);
+        PPV.SinistraY_um = V_to_um*(PPV.SinistraY_V - V_min);
     }
 
     /*
@@ -473,6 +508,23 @@ namespace nlohmann {
         }
     };
 
+    // 2026-12-16
+    template <>
+    struct adl_serializer<tipTiltStatus> {
+        static void to_json(json& j, const tipTiltStatus& s) {
+            j = json{{"Dextra_X_V", s.DextraX_V}, {"Dextra_Y_V", s.DextraY_V},
+                     {"Sinistra_X_V", s.SinistraX_V}, {"Sinistra_Y_V", s.SinistraY_V},
+                     {"V_centre", V_centre}, {"V_min", V_min}, {"V_max", V_max}};
+        }
+
+        static void from_json(const json& j, tipTiltStatus& s) {
+            j.at("Dextra_X_V").get_to(s.DextraX_V);
+            j.at("Dextra_Y_V").get_to(s.DextraY_V);
+            j.at("Sinistra_X_V").get_to(s.SinistraX_V);
+            j.at("Sinistra_Y_V").get_to(s.SinistraY_V);
+        }
+    };
+
     // Serialiser to convert centroid struct to/from JSON
     template <>
     struct adl_serializer<centroid> {
@@ -512,5 +564,7 @@ COMMANDER_REGISTER(m)
         .def("SDCpos", &ChiefAuxServer::getSDCpos, "Get fine stage position")
 		.def("moveTipTiltPiezo", &ChiefAuxServer::moveTipTiltPiezo, "Set the tip/tilt piezos. Flag parameter is 0 for DX, 1 for DY, 2 for SX, 3 for SY [flag, voltage]")
 		.def("receiveRelativeTipTiltPos", &ChiefAuxServer::receiveRelativeTipTiltPos, "Receive positions to update tip tilt piezos [Dextra differential centroid, Sinistra differential centroid, gain]")
+		.def("centreTipTilt", &ChiefAuxServer::centreTipTilt, "Put the tip/tilt piezos in the middle of their range [1 Dextra, 2 Sinistra, 3 both]")
+		.def("getTipTilt", &ChiefAuxServer::getTipTilt, "Get the tip/tilt piezo voltages (does not talk to the Teensy)")
 		.def("moveSciPiezo", &ChiefAuxServer::moveSciPiezo, "Set the science piezo [voltage]");
 }

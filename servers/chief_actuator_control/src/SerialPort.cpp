@@ -2,6 +2,7 @@
 #include "SerialPort.h"
 #include <iostream>
 #include <iomanip>
+#include <chrono>
 
 using namespace Comms;
 
@@ -141,6 +142,12 @@ static void dump_packet(const char *label, const unsigned char *buf, size_t n) {
 
 void SerialPort::WriteMessage() {
     if (init) dump_packet("send:", write_buffer_, sizeof(write_buffer_));
+    // Fix 2026-12-16: the Teensy looks for packets every 100 us and reads everything that is there into
+    // a 128-byte buffer (one packet). With the tip/tilt servo running, a status request right behind a
+    // piezo update could make that two packets. Leave at least 300 us between packets.
+    static auto last_write = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+    std::this_thread::sleep_until(last_write + std::chrono::microseconds(300));
+    last_write = std::chrono::steady_clock::now();
     memcpy(last_pack_, write_buffer_, sizeof(write_buffer_));
     write(teensy_,write_buffer_,sizeof(write_buffer_));
     ClearWriteBuff();

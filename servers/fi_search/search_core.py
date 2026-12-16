@@ -18,6 +18,9 @@ one), which must provide:
                   plate solver's configured reference pixel
     frame()    -> (t, detection of star_detect.detect) of a NEW FI image, or None
     log(text)
+and may provide:
+    fine_lock() -> {"on": bool, ...} or None: the tip/tilt piezos are keeping the spot on the target. frame()
+                  must then give where the spot would be with the piezos in the middle of their range.
 """
 import math
 import numpy as np
@@ -80,6 +83,7 @@ class Search(object):
         "hold_look_s": 2.0,    # watch the spot for this long, then correct
         "hold_keep_s": 8.0,    # use what was seen in the last so many seconds
         "hold_min_px": 3.0,    # FI pixels: leave smaller errors alone
+        "hold_min_fine_px": 8.0,  # the same while the fine lock is on: the piezos reach about 33 px
         "hold_gain": 0.7,
         "hold_lost_s": 20.0,   # spot gone for this long (while everything is healthy): look for it again ...
         "hold_rings": 2,       # ... on a small spiral around the last place
@@ -389,7 +393,8 @@ class Search(object):
                 b = np.median(res, axis=0)
                 error = A @ np.array(self.pos) + b - target   # of a star exactly on the reference pixel
                 self.hold_error = [round(float(v), 1) for v in error]
-                if math.hypot(*error) > self.c["hold_min_px"]:
+                fine = (getattr(self.io, "fine_lock", dict)() or {}).get("on")
+                if math.hypot(*error) > self.c["hold_min_fine_px" if fine else "hold_min_px"]:
                     go = -self.c["hold_gain"] * np.linalg.solve(A, error)
                     n = math.hypot(*go)
                     if n > self.c["centre_step_px"]:

@@ -12,6 +12,7 @@ navis_plate_solver  = "192.168.1.3:4107"
 navis_robot         = "192.168.1.3:4100"
 fi_camera           = "192.168.1.3:4105"
 coarse_met          = "192.168.1.3:4104"     # the one that looks at Sinistra
+chief_aux           = "192.168.1.3:4101"     # tip/tilt piezos
 
 [centre]
 # Star tracker pixel to start from = pixel + slope * (90 deg - altitude of the target).
@@ -27,6 +28,13 @@ rings = 4                       # 4: +-4.7', 81 points; 8: +-9.5', 289 points; 1
 max_rings = 13
 hold = true                     # after finding the star keep it on the target pixel until FS.stop
 target = [633.0, 632.0]         # FI pixel of the fibre (full sensor), as in NavisFiberInjection.toml
+
+[piezo]                         # Sinistra's tip/tilt piezos, which move the spot on the FI camera
+centre_V = 44.0                 # middle of their range (-12 to 100 V)
+# FI pixels per volt: [[x per V of piezo X, x per V of piezo Y], [y per V of X, y per V of Y]]. From four
+# jumps of the spot in the log of 10 October 2023, 0.78 times what the servo assumes. It only has to be
+# roughly right: the turning of the robot it leads to is checked again every few seconds.
+px_per_V = [[0.24, 0.56], [-0.55, 0.19]]
 
 [detect]                        # see star_detect.py
 field = [584, 837, 520, 737]    # part of the FI sensor that light from Sinistra reaches: x0, x1, y0, y1

@@ -33,6 +33,11 @@ pthread_mutex_t GLOB_FST_FLAG_LOCK;
 std::string GLOB_RB_TCP = "NOFILESAVED";
 
 commander::client::Socket* RB_SOCKET;
+// Fix 2026-12-16: the star positions of the centroid mode never reached the robot (see commander's
+// client/socket.cpp). Now that they would, they must not: centroid_x/y_target in the config are still the
+// middle of the old, smaller camera, and x/y are not turned into azimuth/altitude. Set
+// centroid_to_robot = true in the config when that has been put right.
+bool GLOB_FST_CENTROID_TO_ROBOT = false;
 
 /*
 Structure and associated instance to hold FST status information for system logs
@@ -134,14 +139,14 @@ int FST_Callback (unsigned short* data){
         pthread_mutex_unlock(&GLOB_FST_FLAG_LOCK);
 
         // Send the differential positions to the robot
-        cout << "Sending diff angles" << endl;
+        cout << (GLOB_FST_CENTROID_TO_ROBOT ? "Sending diff angles" : "Diff angles (not sent)") << endl;
         cout << diff_angles.x << ", " << diff_angles.y << endl;
         // Local fix 2026-12-08: (1) RC.receive_ST_angles returns nothing (JSON null), so asking for a
         // std::string threw on every frame; take the reply as plain JSON. (2) The robot controller
         // may be off or busy: the socket now gives up after its timeout and throws. Catch that here,
         // in the camera thread, so the camera keeps running (an exception here used to end the
         // connection to the camera).
-        try {
+        if (GLOB_FST_CENTROID_TO_ROBOT) try {
             RB_SOCKET->send<nlohmann::json>("RC.receive_ST_angles", diff_angles.x, diff_angles.y, 0.0);
         } catch (const std::exception &e) {
             cout << "Could not send the star position to the robot controller: " << e.what() << endl;
@@ -174,6 +179,8 @@ struct FineStarTracker: FLIRCameraServer{
 
         GLOB_FST_TARGET_CENTROID.x = config["FineStarTracker"]["centroid_x_target"].value_or(1500.0);
         GLOB_FST_TARGET_CENTROID.y = config["FineStarTracker"]["centroid_y_target"].value_or(1000.0);
+
+        GLOB_FST_CENTROID_TO_ROBOT = config["FineStarTracker"]["centroid_to_robot"].value_or(false);
 
         GLOB_FST_CENTROID_EXPTIME = config["FineStarTracker"]["Centroid_exptime"].value_or(1000);
         GLOB_FST_PLATESOLVE_EXPTIME = config["FineStarTracker"]["PlateSolve_exptime"].value_or(1000);

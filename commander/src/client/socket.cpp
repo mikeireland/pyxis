@@ -47,7 +47,17 @@ namespace commander::client
 
     void Socket::send(std::string_view command_name, json args)
     {
-        auto message = fmt::format("{} {}", command_name, args.dump());
+        // Fix 2026-12-16: since commit 8044700 (May 2025) the server puts the brackets around the
+        // arguments itself. This client still sent its own as well, so every command with arguments
+        // arrived as one single argument and failed ("Missing argument ..."): the tip/tilt servo, the
+        // fringe scan (CA.moveSDC) and the centroid mode of the star tracker. Send them without.
+        std::string message(command_name);
+        if (args.is_array()) {
+            std::string list = args.dump();
+            if (!args.empty()) message += " " + list.substr(1, list.size() - 2);
+        } else if (!args.is_null()) {
+            message += " " + args.dump();
+        }
         // Local fix 2026-12-08: bounded by SNDTIMEO; errors re-create the socket and throw
         zmq::send_result_t res;
         try {
@@ -79,7 +89,9 @@ namespace commander::client
 
         auto result = std::string(static_cast<char *>(msg.data()), msg.size());
 
+#ifdef DEBUG   // Fix 2026-12-16: the tip/tilt servo gets about 200 replies a second
         fmt::print("Received: {}\n", result);
+#endif
 
         return json::parse(result);
     }

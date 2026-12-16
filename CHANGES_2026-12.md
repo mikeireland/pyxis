@@ -606,12 +606,7 @@ spiral until the star shows up, then puts it on the pixel of the fibre.
   the relation between the two cameras (Navis turning, bending), about one correction every 4 s, errors below
   3 pixels left alone. A spot gone for 20 s is looked for on a small spiral, at most three times in a row.
   It cannot remove Sinistra's jitter: that is what the piezos are for. It copes
-  with the smaller camera window that the T/T servo uses. It does not yet unload the piezos, i.e. turn the
-  robot when they come near the end of their range.
-- The existing T/T servo (Jonah's, `FiberInjectionServer.cpp`) does **not work at the moment**: since May 2025 the
-  commander server adds the outer brackets to the arguments and the C++ client still adds them too, so the chief
-  aux server rejects `CA.receiveRelativeTipTiltPos`. It also needs "Enable Centroiding" on, does not check
-  that there is a star, and starts with the piezos at -12 V instead of the middle (44 V). Not changed here.
+  with the smaller camera window that the T/T servo uses. Unloading the piezos: see 7l.
 - Tested, none of it on the real robots:
   - Search logic, simulated with the tracking jitter measured on 9 December, put on the target within 20":
     best part of that night (90 % of the time within 46") 100 of 100, worse part (97") 98 of 100, worst part
@@ -630,6 +625,56 @@ spiral until the star shows up, then puts it on the pixel of the fibre.
   - 21 checks of the GUI buttons.
 - **Not tested on the real robots or the sky.** Needs the new plate solver and robot_driver on Sinistra,
   the new plate solver on Navis, and the servers restarted.
+
+## 7l. Tip/tilt servo on the piezos (T/T buttons): works again, and together with the search server (16 December)
+
+Jonah's servo (`FiberInjectionServer.cpp`, gain and directions unchanged) had not moved a piezo since May 2025.
+
+- **commander C++ client** (`commander/src/client/socket.cpp`): since `8044700` the server adds the brackets around the
+  arguments; the client still sent its own, so every command *with arguments* from one C++ server to another
+  failed ("Missing argument"). Fixed in the client. Besides `CA.receiveRelativeTipTiltPos` this concerns:
+  - `CA.moveSDC` of the science camera server: its fringe scan moves the delay line again **once that
+    server is rebuilt**.
+  - `RC.receive_ST_angles` of the star tracker's centroid mode. Its target pixel is still the middle of the old
+    camera and x/y are not turned into azimuth/altitude, so it would have driven the robot away from the star.
+    Now only sent with `centroid_to_robot = true` in `[FineStarTracker]` (default false, i.e. as before).
+- **Chief aux server**: `CA.centreTipTilt which` (1 Dextra, 2 Sinistra, 3 both) puts the piezos at 44 V, the middle;
+  `CA.getTipTilt` tells the voltages without talking to the Teensy; `receiveRelativeTipTiltPos` answers with the
+  voltages. At least 300 us between two packets to the Teensy (its receive buffer holds one).
+- **FI server**:
+  - `servers/libs/imageproc/spot.*` decides in every image whether there is a star (height over the noise, size,
+    shape, also seen in the image before). Without one the piezos stay put, and after 3 s go to the middle.
+  - `FI.enable_tiptiltservo` no longer needs `FI.enable_centroiding`; centres the piezos before and after; changes the
+    camera window in one step and afterwards restores the one there was; never saves images while it runs.
+    With one deputy the window is 204x204 around its target instead of 144x300.
+  - `FI.stop` and `FI.disconnect` switch the servo off (it used to come back with the next Start).
+  - `FI.tiptilt_status`: locked or not, rms distance, fraction of images with a star, voltages, at the limit.
+  - One log line a second instead of 12 every 10 images. `sleep_time = 20000` in the config, so that Start, Stop
+    and a new window take effect at once instead of after up to 1 s each.
+- **Search server: coarse and fine lock together.** They have to run at the same time: the piezos take out the fast
+  part but reach only about 33 pixels (22" on the sky) in every direction; turning the robot is slow but reaches
+  everywhere. While the servo keeps the spot on the target, the camera alone no longer shows how far the telescope is
+  off. So the search server subtracts what the piezos do (`[piezo]` in `fi_search.toml`, from the voltages)
+  and turns the robot until the piezos are near the middle again. It centres them before a search. Order:
+  Start Search, wait for HOLDING, then T/T; leave both on.
+- **GUI**: the Fiber Injection tab shows how the servo is doing, and the T/T buttons follow the server.
+- Install the FI and chief aux servers together (the reply of `receiveRelativeTipTiltPos` changed), and build commander first.
+- Tested, none of it on the real hardware or the sky:
+  - `findSpot`: the LED spot in the FI pictures of 7 December found at (633.8, 632.5), less than a pixel from the value by hand; nothing found in 50 real
+    pictures without one; 4 of 20000 simulated images without a star (hence the second image), 0 of 1000
+    with a hot pixel. 1.2 ms per image on Navis.
+  - Real FI and chief aux servers with a fake camera and a fake Teensy: locks to 0.2 pixels from 20 pixels off in each
+    direction, a 15 pixel jump is gone after 40 ms; with 5, 20 and 50 ms exposures, saturated stars, both
+    deputies; holds still without a star and beside a glow; survives the chief aux server going away.
+  - The whole chain (real search server, plate solver, robot_driver, FI and chief aux servers; fake hardware,
+    simulated sky) with the two cameras drifting apart at 0.5 px/s: 4 of 4 runs locked all the time (star within 1" of the
+    fibre 100 %), one of them with piezos 28 % stronger and one 25 % weaker than in the config. One run without the
+    unloading: 41 %, piezos at their end 68 % of the time. Star hidden and back, T/T on and off while holding: handled.
+  - The same with Sinistra's jitter of 9 December: star within 1" of the fibre 51 % and 61 % of the time (two stretches of that night); 32 %
+    and 34 % with piezos 25 % weaker. Above about 1 Hz the jitter was not recorded, so reality may be worse.
+  - 12 checks of the GUI.
+- **Not known until there is light on the real camera**: whether the piezos still move the spot as in October 2023
+  (direction and strength), and how long the real camera takes to change its window.
 
 ## 8. Still open / not verified
 

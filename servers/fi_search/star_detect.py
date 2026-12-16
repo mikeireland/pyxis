@@ -25,6 +25,21 @@ DEFAULTS = {
 }
 
 
+def without_piezos(d, volts, piezo):
+    """
+    Where the spot of detection d would be with Sinistra's tip/tilt piezos in the middle of their range.
+    While the tip/tilt servo (fine lock) is on it keeps the spot on the target by itself, so only this tells
+    how far the telescope is off, i.e. what the piezos have to make up for. volts: X, Y; piezo: centre_V and
+    px_per_V from the config. Returns a copy with x, y changed and the real place in x_seen, y_seen.
+    """
+    if volts is None or d["x"] is None:
+        return d
+    u = [v - piezo["centre_V"] for v in volts]
+    m = piezo["px_per_V"]
+    return dict(d, x=d["x"] - m[0][0] * u[0] - m[0][1] * u[1], y=d["y"] - m[1][0] * u[0] - m[1][1] * u[1],
+                x_seen=d["x"], y_seen=d["y"])
+
+
 def detect(img, offset, cfg=None):
     """
     img: 2-D 8-bit image; offset: (x, y) of its first pixel on the sensor.

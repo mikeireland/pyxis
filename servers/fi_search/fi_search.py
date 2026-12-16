@@ -16,6 +16,10 @@ Commands (port 4140):
     FS.reset                  back to the plate solver's own reference pixel
     FS.status
 
+Fine lock: "FI.enable_tiptiltservo 2" (the T/T button) can be switched on and off while the star is held.
+The piezos then take out the fast part on the camera; this server sees from their voltages how far they
+have to reach, and turns the robot so that they can go back to the middle of their range.
+
 Nothing is written to any configuration: the result is in FS.status and in the CSV file.
 """
 import csv
@@ -35,7 +39,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "plate_solver"))
 from commander import commander      # noqa: E402
 import conversion                    # noqa: E402
 from search_core import Search, Failed, ST_ARCSEC  # noqa: E402
-from star_detect import detect, DEFAULTS as DETECT_DEFAULTS  # noqa: E402
+from star_detect import detect, without_piezos, DEFAULTS as DETECT_DEFAULTS  # noqa: E402
 
 
 class Client(object):
@@ -78,7 +82,7 @@ class Watch(threading.Thread):
     def __init__(self, cfg):
         super().__init__(daemon=True)
         s, self.h = cfg["servers"], cfg["health"]
-        self.clients = {k: Client(s[k]) for k in s if k != "fi_camera"}
+        self.clients = {k: Client(s[k]) for k in s if k not in ("fi_camera", "chief_aux")}
         h = self.h
         self.cm_command = "CM.getAlignmentError %s, %s, %s, %s" % (
             h["beta"], h["gamma"], json.dumps(dict(zip("xy", h["x0"]))), json.dumps(dict(zip("xy", h["alpha_c"]))))
@@ -165,6 +169,10 @@ class ServerIO(object):
         s = cfg["servers"]
         self.ps, self.rc = Client(s["deputy_plate_solver"], 2.0), Client(s["deputy_robot"], 2.0)
         self.fi = Client(s["fi_camera"], 2.0)
+        self.ca = Client(s["chief_aux"], 0.3)
+        self.piezo = cfg["piezo"]
+        self.volts, self.volts_ok, self.volts_next = None, None, 0.0
+        self.fine, self.fine_next = None, 0.0
         self.detect_cfg = dict(DETECT_DEFAULTS, **cfg.get("detect", {}))
         self.last_bytes, self.last_t = None, 0.0
         self.lines = []
@@ -183,7 +191,7 @@ class ServerIO(object):
         self.file = open(os.path.join(self.out, self.name + ".csv"), "w", newline="")
         self.csv = csv.writer(self.file)
         self.csv.writerow(["unix_time", "what", "state", "point", "cmd_dx", "cmd_dy", "star_dx", "star_dy",
-                           "found", "x", "y", "snr", "peak", "rms", "why"])
+                           "found", "x", "y", "snr", "peak", "rms", "why", "piezo_x_V", "piezo_y_V", "x_seen", "y_seen"])
         self.log("FI camera: exposure %.1f ms, gain %s, window offset %s" % (1000 * self.exposure, p.get("gain"), self.offset))
 
     def _camera(self, p):
@@ -193,6 +201,42 @@ class ServerIO(object):
 
     def close(self):
         self.file.close()
+
+    def piezos(self):
+        """Voltages (X, Y) of Sinistra's tip/tilt piezos; the last known ones if the server does not answer."""
+        now = time.time()
+        if now >= self.volts_next:
+            r = self.ca.ask_json("CA.getTipTilt")
+            ok = r is not None and "Sinistra_X_V" in r
+            if ok:
+                self.volts = (float(r["Sinistra_X_V"]), float(r["Sinistra_Y_V"]))
+            else:
+                self.volts_next = now + 3.0     # do not lose 0.3 s at every image
+            if ok != self.volts_ok:
+                self.volts_ok = ok
+                self.log("tip/tilt piezos at %.0f, %.0f V" % self.volts if ok else
+                         "the chief aux server does not tell where the tip/tilt piezos are: %s" % (
+                             "taking the last known voltages" if self.volts else "taking them as not moving"))
+        return self.volts
+
+    def fine_lock(self):
+        """Reply of FI.tiptilt_status for Sinistra with "on", "locked", ... or None (old server, no answer)."""
+        now = time.time()
+        if now >= self.fine_next:
+            r = self.fi.ask_json("FI.tiptilt_status")
+            self.fine = r.get("Sinistra") if r else None
+            self.fine_next = now + (1.0 if r else 10.0)
+        return self.fine
+
+    def centre_piezos(self):
+        """
+        Tip/tilt piezos to the middle of their range before the search: they start at one end, and going to
+        the middle later would move the star by 50 pixels. Not while the fine lock uses them.
+        """
+        if (self.fine_lock() or {}).get("on"):
+            return
+        if self.ca.ask_json("CA.centreTipTilt 2") is None:
+            self.log("could not put the tip/tilt piezos in the middle of their range (chief aux server)")
 
     def now(self):
         return time.time()
@@ -238,6 +282,8 @@ class ServerIO(object):
         raise Failed("the robot controller did not accept RC.nudge: %s" % reply)
 
     def frame(self):
+        self.fine_lock()
+        volts = self.piezos()   # just before the image: the server sends the latest one it has
         data = self.fi.ask_json("FI.getlatestimage 1,0")
         t = time.time()
         try:
@@ -260,13 +306,14 @@ class ServerIO(object):
             if (img.shape[1], img.shape[0]) != self.size:
                 return None
         self.images += 1
-        d = detect(img, self.offset, self.detect_cfg)
+        d = without_piezos(detect(img, self.offset, self.detect_cfg), volts, self.piezo)
         self.last_detection = dict(d, t=t)
         star = self.tracker()["star"] or ("", "")
         s = self.search
         self.csv.writerow(["%.3f" % t, "image", s.state, s.point, "%.2f" % self.cmd[0], "%.2f" % self.cmd[1]]
                           + [v if v == "" else "%.2f" % v for v in star]
-                          + [int(d["found"]), d["x"], d["y"], d["snr"], d["peak"], d["rms"], d["why"]])
+                          + [int(d["found"]), d["x"], d["y"], d["snr"], d["peak"], d["rms"], d["why"]]
+                          + ["" if v is None else "%.1f" % v for v in (volts or (None, None)) + (d.get("x_seen"), d.get("y_seen"))])
         if d["found"] and (s.state == "SEARCHING" or self.images % 20 == 0):
             cv2.imwrite(os.path.join(self.out, "%s_%04d.png" % (self.name, self.images)), img)
         return t - 0.5 * self.exposure - 0.03, d
@@ -339,7 +386,10 @@ class Server(object):
             c, tilt = self.cfg["centre"], 90.0 - ps["star_alt_deg"]
             centre = tuple(c["pixel"][k] + c["slope"][k] * tilt for k in (0, 1))
         self.centre = [round(v, 1) for v in centre]
-        out = self._launch(lambda s, ref: s.run(centre, rings, ref))
+        def job(s, ref):
+            s.io.centre_piezos()
+            s.run(centre, rings, ref)
+        out = self._launch(job)
         out["centre"], out["rings"] = self.centre, rings
         return out
 
@@ -374,6 +424,7 @@ class Server(object):
             out["hold"] = None if s.hold_since is None else {
                 "seconds": round((self.ended or time.time()) - s.hold_since, 1), "error_px": s.hold_error,
                 "corrections": s.corrections}
+            out["fine"], out["piezo_V"] = io.fine, io.volts
             out.update({"state": s.state, "note": s.note, "point": s.point, "points": s.points, "paused": s.pause, "result": s.result,
                         "seconds": round((self.ended or time.time()) - self.started, 1), "file": io.name + ".csv",
                         "images": io.images, "detection": io.last_detection, "log": io.lines[-8:]})
