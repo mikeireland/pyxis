@@ -407,14 +407,16 @@ void track() {
 	UpdateStepCounts();
 
 	// 2026-12-17: do not level or turn on readings that cannot be true (Sinistra, 9 December 21:10).
-	static double plausible_s = 0.0, last_check_s = 0.0;
+	// Random numbers look right now and then, so good passes only take back half of their time.
+	static double bad_s = 0.0, last_check_s = 0.0;
 	const double checked_s = steady_seconds();
+	const double passed_s = checked_s - last_check_s;
 	const bool plausible = ReadingsPlausible();
-	if (plausible || checked_s - g_driving_since_s < BAD_READINGS_S || checked_s - last_check_s > 0.1) {
-		plausible_s = checked_s;
-	}
 	last_check_s = checked_s;
-	if (checked_s - plausible_s > BAD_READINGS_S) {
+	if (checked_s - g_driving_since_s < BAD_READINGS_S || passed_s > 0.1) bad_s = 0.0;
+	else bad_s = plausible ? std::max(0.0, bad_s - 0.5*passed_s) : bad_s + passed_s;
+	if (bad_s > BAD_READINGS_S) {
+		bad_s = 0.0;
 		AbortTracking("the accelerometer readings make no sense (roll " + std::to_string(3600*roll_estimate_filtered_)
 			+ "\", pitch " + std::to_string(3600*pitch_estimate_filtered_) + "\")");
 		translate(); // sends the zero velocities
