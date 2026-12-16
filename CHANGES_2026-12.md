@@ -676,6 +676,66 @@ Jonah's servo (`FiberInjectionServer.cpp`, gain and directions unchanged) had no
 - **Not known until there is light on the real camera**: whether the piezos still move the spot as in October 2023
   (direction and strength), and how long the real camera takes to change its window.
 
+## 7m. From a chosen star to its light in the fibre: review of the whole chain (17 December)
+
+All code along the way star -> plate solvers -> tracking -> pupil alignment -> spiral search -> coarse lock -> fine lock ->
+fibre was read with one question: can it be walked from end to end? What was missing or broke the chain:
+
+**New: the last step, finding the fibre** (`servers/fi_search/fibre_scan.py`, commands `FS.fibre`, `FS.fibre_stop`). The fine
+lock keeps the star on a target pixel of the FI camera that was measured in the lab. The fibre accepts about 2 of these
+pixels (1.5"), so a few pixels of error mean no light at all, and nothing in the chain would have shown it. While the fine lock
+follows, the target is moved over a small grid (6 px radius, 1.5 px steps, about 1.5 minutes) and the science camera takes
+a picture at each place. The light is recognised by coming and going with the target, wherever on the detector it is. Then
+the best place is compared four times with a place next to it. Only then does it say `IN_FIBRE`; otherwise the target
+goes back. The science camera gets its settings back. Result in `FS.status` (new target, and where the spectra are) and in
+`servers/fi_search/data/*_fibre_*.json`. Nothing is written to a config.
+- `FI.set_target index, x, y` (new): target pixel by number, also while the servo runs. Until the server is restarted.
+
+**New: one command for the whole chain** (`tools/night/star_to_fibre.py`, output in Chinese): `run --target Achernar --go` walks
+through nine steps (robots, target, stars, track, align, camera, search, lock, fibre), checks each before and after, skips what
+is already done, and says why it stops. Without `--go` it only shows what it would do. `--from`/`--to` for a part; `status`,
+`watch` (read-only) and `stop`. It refuses to turn a robot more than 45 degrees unless told so, and stops a robot whose
+altitude offset grows (elevation direction the wrong way round).
+
+**Search server**: takes the target pixel from the FI server instead of its own copy; starts where the star was last found
+(less than 12 h ago) instead of at the calibration of 2025 (`FS.forget` to undo); gives a restarted plate solver its
+offset again and waits for its first solved image before the next move; while the star is held and seen, gaps in Navis's
+solves or in the LED positions no longer pause it.
+
+**State machine**: one status request without an answer within 1 s put a tracking robot through a full reset (RC.stop, gains
+zero), which also ended search and lock. Now the robot goes on tracking, the server is asked again for 30 s, and a plate
+solver that stopped is started again without touching the robot. A robot that somebody else stopped is shown as STOP instead
+of SLEW_CLOSE. A stop is repeated until the robot controller confirms it. `goto_range` is refused while the deputy tracks.
+
+**Plate solver**: goes on for 20 s without an answer from camera or robot, and with the last target if the target server does
+not answer or has forgotten it (0, 0), instead of reporting DISCONNECTED at once.
+
+**Robot controller** (C++, not built on Linux yet): on 9 December at 21:10 Sinistra's loop was restarted by the watchdog, did not
+recognise its motor board (asked for its ID once, got an old reply), went on without any board and levelled and turned on
+nonsense readings. Now the old replies are thrown away and the ID is asked for up to ten times; without the
+board the loop waits and looks again instead of running; if the board is silent for 0.5 s it is looked for again (a blind
+slew is given up, closed-loop tracking goes on); accelerometer readings that cannot be true for 0.3 s stop tracking. The closed
+loop is limited to 600"/s and 300"/s, so one wrong solve cannot throw the robot. `RC.status` has `link` and `fault`.
+
+**Small things**: SIMBAD falls back to the mirrors in the GUI and in `pyxis_night.py`; the FI targets drawn in the GUI are
+those of 8 December.
+
+Tested, **none of it on the real robots or the sky**:
+- The robot controller's own C++ code against simulated boards in virtual time on a Windows PC: the board found in 20 of
+  20 restarts in the middle of a conversation (the old code missed it in 10); board lost and back under another name; readings
+  zero or nonsense; no board at all; a solve 30 degrees off.
+- `fibre_scan.py` in simulation, 30 runs each: with spectra of 300 counts per pixel (noise of one image: 139) the fibre was found
+  30 times (median error 0.13 px, largest 1.0 px), at 150 counts 21 times, at 80 counts 4 times; never a false "found" without light.
+- The whole chain with the real state machine, plate solvers (simulated sky), search server and `star_to_fibre.py`, and
+  simulated robots, cameras and piezos: from everything off to light in the fibre
+  in about 4 minutes; the same command again finds everything done. Over 3 minutes 62 to 89 % of the light went in (averages over 10 s).
+  It came back by itself after: a server silent for 3 s (robot controller, target, star tracker, coarse metrology), the
+  target lost, either plate solver restarted, the pupil pushed off by 25 mm, LEDs off for 10 s. Further: telescope leaning to the other
+  side (stops after a few seconds, 0.7 degrees the wrong way, and says what to change), somebody else's `RC.stop`, a stop without an
+  answer, star outside 4 rings (found with 8), no light from the fibre (says so, puts target and camera back).
+  In this simulation the star tracker does not see the jitter (10" rms, slower than 0.3 Hz) and pupil errors cost no light.
+- `FI.set_target` has only been read, not compiled.
+
 ## 8. Still open / not verified
 
 - The closed loop ran on Navis and Sinistra on 9 December with proportional gains only. The PI loop of 7j has
