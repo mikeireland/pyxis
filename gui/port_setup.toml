@@ -129,7 +129,7 @@
     feed_refresh_time = 0.05 # How long to refresh the feed in s
     compression_param = 2 # PNG compression parameter for camera feed
     contrast_limits = [0.2,4.0] # Limits for the contrast slider
-    annotated_point_list = [[594,430],[632,628]] # List of points to draw on the feed (Injection spots)
+    annotated_point_list = [[595,436],[633,632]] # List of points to draw on the feed (Injection spots; 2026-12-17: the targets measured on 8 December)
     offset = [420,252] # Camera x/y ROI offset (for the correct positioning of the above points)
     USB_hub = "ykush3 -s Y3N11029" #Command for YKush to locate the correct USB hub (2026-12-07: no such board on Navis; the FI camera is plugged straight into the PC, so Toggle USB Port cannot work for it)
     USB_port = "2" #USB port number on the hub

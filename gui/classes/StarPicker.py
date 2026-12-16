@@ -84,19 +84,15 @@ def simbad_names(stars, radius_arcmin):
     """Names of the stars from SIMBAD by position (needs internet). '' where nothing is found."""
     names = [""] * len(stars)
     try:
-        from astroquery.simbad import Simbad
         from astropy.coordinates import SkyCoord
         import astropy.units as u
-        simbad = Simbad()
-        simbad.TIMEOUT = 8
-        try:
-            simbad.add_votable_fields("V")
-        except Exception:
-            pass
+        import simbad_mirror  # Local fix 2026-12-09 (night): fall back to the SIMBAD mirrors
         for i, star in enumerate(stars):
             try:
-                table = simbad.query_region(SkyCoord(star["ra"], star["dec"], unit="deg"),
-                                            radius=radius_arcmin * u.arcmin)
+                table, _ = simbad_mirror.run(
+                    lambda simbad: simbad.query_region(SkyCoord(star["ra"], star["dec"], unit="deg"),
+                                                       radius=radius_arcmin * u.arcmin),
+                    configure=lambda simbad: simbad.add_votable_fields("V"))
             except Exception:
                 break  # no network: do not wait for every star
             if table is None or len(table) == 0:

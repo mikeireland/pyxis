@@ -195,11 +195,15 @@ class TargetWidget(RawWidget):
         if not query:
             self.response_label.append("Type a target name for SIMBAD first.")
             return
+        # Local fix 2026-12-09 (night): fall back to the SIMBAD mirrors when a server is down.
         try:
-            table = self.simbad.query_object(query)
+            import simbad_mirror
+            table, server = simbad_mirror.run(lambda simbad: simbad.query_object(query))
         except Exception as error:
             self.response_label.append("SIMBAD query failed: %s" % error)
             return
+        if server != "simbad.cds.unistra.fr":
+            self.response_label.append("(SIMBAD main server down; used mirror %s)" % server)
         if table is None or len(table) == 0:
             self.response_label.append("Target not found")
             return
