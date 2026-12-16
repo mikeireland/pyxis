@@ -1133,10 +1133,17 @@ class FSM:
         if self.clients[PS_name].socket.connected:
             description = "IDLE Plate Solver due to FSM STOP"
             response = self.clients[PS_name].socket.send_command(f"PS.set_ps_st 0, {json.dumps(description)}") # Plate Solver to IDLE
-        # 2026-12-17: a lost RC.stop used to leave the robot tracking with the process shown as STOP
+        # 2026-12-17: a lost RC.stop used to leave the robot tracking with the process shown as STOP. Ask at once,
+        # and only if it did not work go on in _st_confirm_stop: somebody may start tracking by hand right after this.
         rc = self.clients[RC_name]
+        self.st_stop_pending.pop(robot, None)
         if rc.socket.connected or (isinstance(rc.status, dict) and rc.status.get("loop_status") == 4):
-            self.st_stop_pending[robot] = {"t": time.time(), "wait": 0.3, "n": 0}
+            try:
+                stopped = json.loads(rc.socket.send_command("RC.status")).get("loop_status") != 4
+            except Exception:
+                stopped = False
+            if not stopped:
+                self.st_stop_pending[robot] = {"t": time.time(), "wait": 0.3, "n": 0}
 
     def _test_logs(self):
         """
