@@ -25,6 +25,7 @@ slope = [0.767, 0.896]
 step_px = 5.0                   # star tracker pixels between points: 71" on the sky; the FI field is 170" x 145"
 rings = 4                       # 4: +-4.7', 81 points; 8: +-9.5', 289 points; 13: +-15.4', 729 points
 max_rings = 13
+hold = true                     # after finding the star keep it on the target pixel until FS.stop
 target = [633.0, 632.0]         # FI pixel of the fibre (full sensor), as in NavisFiberInjection.toml
 
 [detect]                        # see star_detect.py

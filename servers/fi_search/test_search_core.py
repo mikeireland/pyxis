@@ -2,7 +2,8 @@
 Simulation of the spiral search in virtual time (no servers, no robot): python test_search_core.py [runs]
 
 The star's true place on the star tracker = commanded pixel + tracking error (a slow residual plus
-jitter of the size measured on Sinistra on 2026-12-09); the FI camera sees it through a random linear
+jitter, given as arcsec rms per axis; on 2026-12-09 Sinistra had 21, 45 and 67 in three stretches of its
+tracking, from the 90 % radii of 46, 97 and 144 arcsec); the FI camera sees it through a random linear
 relation of the theoretical size and a hidden zero point. Star tracker: a solve every 0.53 s, 0.6 s late,
 0.5 px noise. FI camera: 12 images/s with 8 % missed detections, plus ghosts that do not move.
 """
@@ -129,12 +130,56 @@ def behaviour():
     print("behaviour (not found, ghost, stop, pause, faults, limit): OK")
 
 
+def holding(name, runs, minutes=10, drift=0.5, off=(), **kw):
+    """Find the star, then hold it while the relation between the cameras drifts by `drift` FI px/s (Navis turning)."""
+    import math as m
+    rms, worst, states, inside, corr = [], [], {}, [], []
+    for seed in range(runs):
+        w = World(seed, ghost=False, **kw)
+        s = Search(w)
+        ang = w.rng.uniform(0, 2 * np.pi)
+        real, truth, t0 = w.frame, [], [None]
+
+        def frame():
+            if s.hold_since is not None and t0[0] is None:
+                t0[0] = w.t
+            if t0[0] is None:
+                return real()
+            el = w.t - t0[0]
+            if el > minutes * 60:
+                s.stop = True
+            d = drift * el * np.array([np.cos(ang), np.sin(ang)])
+            gone = any(a < el < b for a, b in off)
+            f = np.array([633.0, 632.0]) + w.A @ (w.star(w.t) - w.hidden) + d
+            if w.t - w.last_frame < 0.08:
+                return None
+            w.last_frame = w.t
+            truth.append((el, f[0] - 633.0, f[1] - 632.0, *(w.A @ (w.true_cmd(w.t) - w.hidden) + d)))
+            if not gone and FIELD[0] < f[0] < FIELD[1] and FIELD[2] < f[1] < FIELD[3] and w.rng.random() > 0.08:
+                return w.t, {"found": True, "x": f[0], "y": f[1], "snr": 30.0, "why": ""}
+            return w.t, {"found": False, "x": None, "y": None, "snr": 2.0, "why": "too faint"}
+        w.frame = frame
+        s.run((707 + 67.4, 579 - 3.6), 4, (707.0, 579.0))
+        states[s.state] = states.get(s.state, 0) + 1
+        if s.state != "STOPPED" and "-v" in sys.argv:
+            print("seed", seed, s.state, s.note, "\n   ", "\n    ".join(w.log_lines[-8:]))
+        T = np.array(truth)
+        if len(T) < 50:
+            continue
+        T = T[T[:, 0] > 30]
+        mean = np.hypot(T[:, 3], T[:, 4])       # without the jitter that only the piezos can take out
+        rms.append(np.median(mean)); worst.append(np.percentile(mean, 99)); corr.append(s.corrections)
+        inside.append(np.mean(np.hypot(T[:, 1], T[:, 2]) < 33))
+    print("%-34s %s | slow error median %.0f px, 99%% %.0f px | spot within the piezos' 33 px %.0f%% of the time | %.0f corrections in %d min" % (
+        name, states, np.median(rms), np.median(worst), 100 * np.mean(inside), np.median(corr), minutes))
+
+
 def campaign(name, runs, **kw):
     ok = centred = wrong = claimed = 0
     sec, err, states = [], [], {}
     for seed in range(runs):
         w = World(seed, **kw)
-        s = Search(w)
+        s = Search(w, {"hold": False})
         r = s.run((707 + 67.4, 579 - 3.6), 4, (707.0, 579.0))
         states[s.state] = states.get(s.state, 0) + 1
         if r and r["found"]:
@@ -154,14 +199,22 @@ def campaign(name, runs, **kw):
     return ok, wrong
 
 
-if __name__ == "__main__":
+if __name__ == "__main__" and "hold" in sys.argv:
+    n = 20
+    holding("hold, very calm (14\")", n)
+    holding("hold, 9 Dec, best part (21\")", n, jitter=21.0)
+    holding("hold, 9 Dec, worse (45\")", n, jitter=45.0)
+    holding("hold, 9 Dec, worst (67\")", n, jitter=67.0)
+    holding("hold, best part, drift 2 px/s", n, jitter=21.0, drift=2.0)
+    holding("hold, best part, gone 10 s + 60 s", n, jitter=21.0, off=((100, 110), (200, 260)))
+elif __name__ == "__main__":
     p = square_spiral(4)
     assert len(p) == 81 == len(set(p)) and max(max(abs(a), abs(b)) for a, b in p) == 4
     assert all(abs(a[0] - b[0]) + abs(a[1] - b[1]) == 1 for a, b in zip(p, p[1:]))
     n = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else 100
     behaviour()
-    campaign("quiet (jitter 14\")", n)
-    campaign("worse (jitter 28\")", n, jitter=28.0)
-    campaign("windy (jitter 60\")", n, jitter=60.0)
-    campaign("quiet, gaps in the solves", n, gaps=True)
-    campaign("quiet, Navis drifting fast", n, navis=40.0)
+    campaign("9 Dec, best part (21\")", n, jitter=21.0)
+    campaign("9 Dec, worse (45\")", n, jitter=45.0)
+    campaign("9 Dec, worst (67\")", n, jitter=67.0)
+    campaign("best part, gaps in the solves", n, jitter=21.0, gaps=True)
+    campaign("best part, Navis drifting fast", n, jitter=21.0, navis=40.0)

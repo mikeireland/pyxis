@@ -5,13 +5,13 @@ Search server: finds the star on the fibre injection (FI) camera (2026-12-16).
 
 While Sinistra (and Navis) track a star, this moves the star over Sinistra's star tracker on a
 square spiral (search_core.py), looks at the FI camera's pictures for it (star_detect.py), and puts
-it on the pixel of the fibre. It needs the plate solver with PS.set_ref_offset and the robot_driver
+it on the pixel of the fibre and keeps it there (state HOLDING) until FS.stop. It needs the plate solver with PS.set_ref_offset and the robot_driver
 with RC.nudge (both 2026-12-16), and an FI camera that is taking pictures.
 
 Commands (port 4140):
     FS.start [rings[, x, y]]  start; x, y: star tracker pixel to start from (default: [centre] in the config)
     FS.pause / FS.resume
-    FS.stop                   stop; the robot goes on tracking with the star where it is now
+    FS.stop                   stop searching or holding; the robot goes on tracking with the star where it is now
     FS.move x, y              go to the star tracker pixel x, y and stay there
     FS.reset                  back to the plate solver's own reference pixel
     FS.status
@@ -175,8 +175,7 @@ class ServerIO(object):
         p = self.fi.ask_json("FI.getparams")
         if p is None:
             raise Failed("the FI camera server does not answer")
-        self.offset = (int(p["offsetX"]), int(p["offsetY"]))
-        self.exposure = float(p["exptime"]) / 1e6
+        self._camera(p)
         out = cfg["out_folder"]
         self.out = out if os.path.isabs(out) else os.path.join(HERE, out)
         self.name = time.strftime("fi_search_%Y%m%d_%H%M%S")
@@ -186,6 +185,11 @@ class ServerIO(object):
         self.csv.writerow(["unix_time", "what", "state", "point", "cmd_dx", "cmd_dy", "star_dx", "star_dy",
                            "found", "x", "y", "snr", "peak", "rms", "why"])
         self.log("FI camera: exposure %.1f ms, gain %s, window offset %s" % (1000 * self.exposure, p.get("gain"), self.offset))
+
+    def _camera(self, p):
+        self.offset = (int(p["offsetX"]), int(p["offsetY"]))
+        self.size = (int(p["width"]), int(p["height"]))
+        self.exposure = float(p["exptime"]) / 1e6
 
     def close(self):
         self.file.close()
@@ -247,6 +251,14 @@ class ServerIO(object):
         img = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_GRAYSCALE)
         if img is None:
             return None
+        if (img.shape[1], img.shape[0]) != self.size:
+            # The tip/tilt servo (T/T buttons) was switched on or off: the FI server changes the window
+            p = self.fi.ask_json("FI.getparams")
+            if p is not None:
+                self._camera(p)
+                self.log("the FI camera's window is now %s at %s" % (self.size, self.offset))
+            if (img.shape[1], img.shape[0]) != self.size:
+                return None
         self.images += 1
         d = detect(img, self.offset, self.detect_cfg)
         self.last_detection = dict(d, t=t)
@@ -359,6 +371,9 @@ class Server(object):
                "ref_pix": ps.get("ref_pix"), "star_pixel": ps.get("star_pixel"), "centre": self.centre}
         s, io = self.search, self.io
         if s is not None:
+            out["hold"] = None if s.hold_since is None else {
+                "seconds": round((self.ended or time.time()) - s.hold_since, 1), "error_px": s.hold_error,
+                "corrections": s.corrections}
             out.update({"state": s.state, "note": s.note, "point": s.point, "points": s.points, "paused": s.pause, "result": s.result,
                         "seconds": round((self.ended or time.time()) - self.started, 1), "file": io.name + ".csv",
                         "images": io.images, "detection": io.last_detection, "log": io.lines[-8:]})

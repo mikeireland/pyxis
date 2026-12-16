@@ -52,6 +52,10 @@ class Failed(Exception):
     pass
 
 
+class LostSpot(Failed):
+    pass
+
+
 class Search(object):
     DEFAULTS = {
         "step_px": 5.0,        # star tracker pixels between points (71")
@@ -72,6 +76,14 @@ class Search(object):
         "max_offset_px": 120.0,  # from the configured reference pixel (the plate solver's own limit too)
         "max_hop_px": 16.0,    # longest single move
         "pause_max_s": 300.0,
+        "hold": True,          # after finding the star, keep it on the target pixel until Stop
+        "hold_look_s": 2.0,    # watch the spot for this long, then correct
+        "hold_keep_s": 8.0,    # use what was seen in the last so many seconds
+        "hold_min_px": 3.0,    # FI pixels: leave smaller errors alone
+        "hold_gain": 0.7,
+        "hold_lost_s": 20.0,   # spot gone for this long (while everything is healthy): look for it again ...
+        "hold_rings": 2,       # ... on a small spiral around the last place
+        "hold_searches": 3,    # ... at most so many times in a row without success
         "star_gap_s": 3.5,     # longest time between two star tracker measurements to interpolate over
     }
 
@@ -90,6 +102,9 @@ class Search(object):
         self.moves = []        # (time, offset) of the moves
         self.rejected = []     # spots that do not follow the robot
         self.result = None
+        self.hold_error = None # FI pixels from the target (x, y), smoothed, while holding
+        self.hold_since = None
+        self.corrections = 0
 
     # ---------------------------------------------------------------- small steps
     def _set(self, state, note=""):
@@ -301,31 +316,14 @@ class Search(object):
         rings = int(self.c["rings"] if rings is None else rings)
         rings = max(0, min(rings, int(self.c["max_rings"])))
         cx, cy = centre[0] - ref[0], centre[1] - ref[1]
-        path = square_spiral(rings)
-        self.points = len(path)
         t0 = self.io.now()
         try:
-            step = self.c["step_px"]
-            hit = None
-            for k, (i, j) in enumerate(path):
-                self.point = k + 1
-                ring = max(abs(i), abs(j))
-                self._set("SEARCHING", "ring %d of %d, point %d of %d" % (ring, rings, k + 1, len(path)))
-                before, here = self.pos, (cx + i * step, cy + j * step)
-                seen = self._goto(here[0], here[1], watch=True) is not None  # also on the way there
-                self._wait_healthy()
-                if not seen:
-                    looks = self._look(self.c["dwell_s"], self.c["dwell_frames"], stop_at_hit=True)
-                    seen = looks[-1][1]["found"]
-                if seen:
-                    hit = self._acquire(here, self.pos, before)
-                if hit:
-                    break
+            hit = self._spiral(cx, cy, rings)
             if not hit:
-                self.result = {"found": False, "points": len(path), "seconds": round(self.io.now() - t0, 1),
+                self.result = {"found": False, "points": self.points, "seconds": round(self.io.now() - t0, 1),
                                "rejected": [list(map(float, r)) for r in self.rejected]}
                 self._set("NOT_FOUND", "%d points, no star. Make the search larger, or check that the light of the "
-                          "deputy reaches the collecting lens." % len(path))
+                          "deputy reaches the collecting lens." % self.points)
                 return self.result
             self.result = self._centre(hit, ref)
             self.result["seconds"] = round(self.io.now() - t0, 1)
@@ -333,12 +331,93 @@ class Search(object):
             self._set("FOUND", "star at FI (%.0f, %.0f); new star tracker reference pixel (%.1f, %.1f)%s" % (
                 self.result["fi"][0], self.result["fi"][1], self.result["ref_pix"][0], self.result["ref_pix"][1],
                 "" if self.result["centred"] else " - NOT on the target yet"))
+            if self.c["hold"]:
+                self._hold(ref)
             return self.result
         except Stopped:
             self._set("STOPPED", "stopped by the operator; the robot keeps tracking where it is")
         except Failed as e:
             self._set("FAILED", str(e))
         return self.result
+
+    def _spiral(self, cx, cy, rings):
+        """Search around offset (cx, cy). Returns (fit, spots) of a verified star, or None."""
+        path = square_spiral(rings)
+        self.points = len(path)
+        step = self.c["step_px"]
+        for k, (i, j) in enumerate(path):
+            self.point = k + 1
+            ring = max(abs(i), abs(j))
+            self._set("SEARCHING", "ring %d of %d, point %d of %d" % (ring, rings, k + 1, len(path)))
+            before, here = self.pos, (cx + i * step, cy + j * step)
+            seen = self._goto(here[0], here[1], watch=True) is not None  # also on the way there
+            self._wait_healthy()
+            if not seen:
+                looks = self._look(self.c["dwell_s"], self.c["dwell_frames"], stop_at_hit=True)
+                seen = looks[-1][1]["found"]
+            if seen:
+                hit = self._acquire(here, self.pos, before)
+                if hit:
+                    return hit
+        return None
+
+    def _hold(self, ref):
+        """
+        Keep the star on the target pixel until Stop. The star tracker loop already takes out what it can see
+        (the star's distance from the reference pixel). What it cannot see is the relation between the two
+        cameras changing: Navis turning, bending, the pupil alignment moving the deputy. That is b in
+        FI = A * ST + b, so only b is followed here and the two loops do not work against each other.
+        """
+        target = np.array(self.c["target"], float)
+        A = np.array(self.result["matrix"])
+        seen, t_seen, failed = [], self.io.now(), 0
+        self.hold_since = self.io.now()
+        while True:
+            self._set("HOLDING", "keeping the star on the target pixel")
+            t_before = self.io.now()
+            self._wait_healthy()
+            t_seen += self.io.now() - t_before          # time spent waiting does not count as lost
+            seen += [(t, d["x"], d["y"]) for t, d in self._look(self.c["hold_look_s"], 5) if d["found"]]
+            now = self.io.now()
+            seen = [s for s in seen if now - s[0] < self.c["hold_keep_s"]]
+            if seen:
+                t_seen = max(t_seen, seen[-1][0])
+            res = [np.array([x, y]) - A @ np.array(s) for s, x, y in ((self._star_at(t), x, y) for t, x, y in seen)
+                   if s is not None]
+            if len(res) >= 5:
+                failed = 0
+                b = np.median(res, axis=0)
+                error = A @ np.array(self.pos) + b - target   # of a star exactly on the reference pixel
+                self.hold_error = [round(float(v), 1) for v in error]
+                if math.hypot(*error) > self.c["hold_min_px"]:
+                    go = -self.c["hold_gain"] * np.linalg.solve(A, error)
+                    n = math.hypot(*go)
+                    if n > self.c["centre_step_px"]:
+                        go = go * self.c["centre_step_px"] / n
+                    self._goto(self.pos[0] + go[0], self.pos[1] + go[1])
+                    self.corrections += 1
+                self.result.update(offset=[float(v) for v in self.pos], error_px=float(math.hypot(*error)),
+                                   ref_pix=[float(self.pos[k] + ref[k]) for k in (0, 1)],
+                                   fi=[float(v) for v in target + error], centred=bool(math.hypot(*error) < self.c["target_tol_px"]))
+            elif now - t_seen > self.c["hold_lost_s"]:
+                failed += 1
+                self.hold_error = None
+                self.io.log("the spot has been gone for %.0f s: looking for it again (%d of %d)" % (
+                    now - t_seen, failed, self.c["hold_searches"]))
+                if failed > self.c["hold_searches"]:
+                    raise Failed("lost the star and did not find it again")
+                last = tuple(self.result["offset"])
+                try:
+                    hit = self._spiral(last[0], last[1], int(self.c["hold_rings"]))
+                    if hit:
+                        self.result.update(self._centre(hit, ref))
+                        A = np.array(self.result["matrix"])
+                except LostSpot as e:
+                    self.io.log(str(e))
+                    hit = None
+                if not hit:
+                    self._goto(*last)
+                seen, t_seen = [], self.io.now()
 
     def go_only(self, x, y):
         """Just move to offset (x, y)."""
@@ -416,7 +495,7 @@ class Search(object):
             if best["centred"]:
                 return best
         if best is None:
-            raise Failed("found the star but lost it while moving it to the target")
+            raise LostSpot("found the star but lost it while moving it to the target")
         if self.pos != tuple(best["offset"]):
             self._goto(*best["offset"])
         return best

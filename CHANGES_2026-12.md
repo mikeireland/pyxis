@@ -601,13 +601,33 @@ spiral until the star shows up, then puts it on the pixel of the fibre.
   unchanged. `FI.enable_centroiding` always reports a position, star or not.
 - **GUI**: Start / Pause / Stop Search and the progress on the Fiber Injection tab.
 - The spiral searches in angle, not position: the pupil alignment has to put the beam on the lens.
-- Tested, none of it on the real robots: the search logic in a simulation with the tracking jitter of 9
-  December (quiet: 60 of 60 put on the target within 20"; windy: 54 of 60); detection on real FI pictures
-  of 7 December (the LED spot found, 50 pictures without a star: no false alarm) and with stars added to
-  them; `set_ref_offset` against solved Sinistra images of 9 December; in the shadow stack on Navis (real
-  plate solver, robot_driver and search server; fake Teensys, simulated sky, fake FI camera, no wind) 25
-  of 25 searches found the star, 48 to 200 s each, 2" to 33" from the hidden pixel; 18 fault checks (LEDs not
-  updating, pupil off, plate solver stopped, camera stopped, Pause, Stop, RC.stop); 19 checks of the GUI buttons.
+- **Holding** (`hold` in `fi_search.toml`, state HOLDING): after finding the star the server keeps it on the
+  target pixel until `FS.stop`. The star tracker loop already removes what it can see, so this only follows
+  the relation between the two cameras (Navis turning, bending), about one correction every 4 s, errors below
+  3 pixels left alone. A spot gone for 20 s is looked for on a small spiral, at most three times in a row.
+  It cannot remove Sinistra's jitter: that is what the piezos are for. It copes
+  with the smaller camera window that the T/T servo uses. It does not yet unload the piezos, i.e. turn the
+  robot when they come near the end of their range.
+- The existing T/T servo (Jonah's, `FiberInjectionServer.cpp`) does **not work at the moment**: since May 2025 the
+  commander server adds the outer brackets to the arguments and the C++ client still adds them too, so the chief
+  aux server rejects `CA.receiveRelativeTipTiltPos`. It also needs "Enable Centroiding" on, does not check
+  that there is a star, and starts with the piezos at -12 V instead of the middle (44 V). Not changed here.
+- Tested, none of it on the real robots:
+  - Search logic, simulated with the tracking jitter measured on 9 December, put on the target within 20":
+    best part of that night (90 % of the time within 46") 100 of 100, worse part (97") 98 of 100, worst part
+    (144") 83 of 100.
+  - Holding for 10 minutes, simulated with a drift of 0.5 px/s: 59 of 60 held to the end; slow error 6, 8 and 13
+    pixels (median) in the same three conditions. With the jitter the spot is within 33 pixels (about
+    what the piezos can reach in every direction from 44 V) 42 %, 12 % and 6 % of the time: the tracking has to get steadier before the piezos can lock.
+  - Detection on real FI pictures of 7 December (the LED spot found, 50 pictures without a star: no false alarm) and
+    with stars added to them; `set_ref_offset` against solved Sinistra images of 9 December.
+  - Shadow stack on Navis (real plate solver, robot_driver and search server; fake Teensys, simulated sky, fake
+    FI camera, no wind): 25 of 25 searches found the star, 48 to 200 s each, 2" to 33" from the hidden pixel; 18
+    fault checks (LEDs not updating, pupil off, plate solver stopped, camera stopped, Pause, Stop, RC.stop).
+  - Holding in the shadow stack: 4 runs of 150 s with the spot drifting at 0.7 px/s (105 pixels in all): spot 16 to
+    24 pixels from the target (median); window change, star hidden and back, pupil off, Stop and RC.stop
+    all handled. The 18 fault checks pass again with this version.
+  - 21 checks of the GUI buttons.
 - **Not tested on the real robots or the sky.** Needs the new plate solver and robot_driver on Sinistra,
   the new plate solver on Navis, and the servers restarted.
 

@@ -65,6 +65,7 @@ class FICameraWidget(BaseFLIRCameraWidget):
         self.search_socket = None
         self.search_last = None     # last state shown
         self.search_seen_running = False
+        self.search_told_found = False
         self.search_box = None
         if not config.get("search_port"):
             return
@@ -144,6 +145,7 @@ class FICameraWidget(BaseFLIRCameraWidget):
             self.search_message("Start Search", "Not started: %s" % (r or {}).get("message", "no answer"))
             return
         self.search_seen_running = True
+        self.search_told_found = False
         self.response_label.append("Search started at star tracker pixel (%.1f, %.1f), %d rings." % (
             r["centre"][0], r["centre"][1], r["rings"]))
 
@@ -170,7 +172,12 @@ class FICameraWidget(BaseFLIRCameraWidget):
             return
         state, running = s.get("state", "?"), bool(s.get("running"))
         text = "Search: %s" % state
-        if running and s.get("points"):
+        hold = s.get("hold") if state == "HOLDING" else None
+        if hold:
+            e = hold.get("error_px")
+            text += " for %.0f s, %s from the target" % (hold.get("seconds", 0),
+                    "%.0f px" % ((e[0]**2 + e[1]**2)**0.5) if e else "--")
+        elif running and s.get("points"):
             text += " %d/%d, %.0f s" % (s.get("point", 0), s["points"], s.get("seconds", 0))
         if s.get("note"):
             text += "\n" + s["note"]
@@ -183,6 +190,13 @@ class FICameraWidget(BaseFLIRCameraWidget):
         self.search_pause_button.setText("Go On" if running and s.get("paused") else "Pause Search")
         if running:
             self.search_seen_running = True
+            if state == "HOLDING" and not self.search_told_found:
+                self.search_told_found = True
+                r = s.get("result") or {}
+                ref = r.get("ref_pix") or [0, 0]
+                self.search_message("Star search: FOUND", "The star is on the Fiber Injection camera. New star tracker pixel: "
+                                    "(%.1f, %.1f). The search server now keeps it on the target pixel until you press Stop "
+                                    "Search." % (ref[0], ref[1]))
         elif self.search_seen_running:
             self.search_seen_running = False
             self.search_message("Star search: %s" % state, "%s: %s" % (state, s.get("note", "")))
