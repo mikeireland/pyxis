@@ -18,16 +18,21 @@ Commands (port 4140):
                               few FI pixels until light comes out of the fibre on the science camera (fibre_scan.py)
     FS.fibre_stop             stop that and put the target back
     FS.forget                 do not start from where the star was last found
+    FS.calibration            the default star tracker pixel, and a new one measured on the sky (calibration.py)
+    FS.calibration_save       make the new one the default
+    FS.calibration_discard    throw it away
+    FS.calibration_undo       go back to the default before the last one that was saved
     FS.status
 
 FS.start without a pixel starts from where the star was found last, if that was less than 12 hours ago, otherwise
-from [centre] in the config.
+from the last saved calibration, otherwise from [centre] in the config.
 
 Fine lock: "FI.enable_tiptiltservo 2" (the T/T button) can be switched on and off while the star is held.
 The piezos then take out the fast part on the camera; this server sees from their voltages how far they
 have to reach, and turns the robot so that they can go back to the middle of their range.
 
-Nothing is written to any configuration: the result is in FS.status and in the CSV file.
+The result is in FS.status and in the CSV file. While the star is held its star tracker pixel is noted down as a new
+calibration, but nothing changes the default without FS.calibration_save. No configuration file is ever written.
 """
 import csv
 import json
@@ -46,6 +51,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "plate_solver"))
 from commander import commander      # noqa: E402
 import conversion                    # noqa: E402
 from search_core import Search, Failed, Stopped, ST_ARCSEC  # noqa: E402
+from calibration import Calibration  # noqa: E402
 from fibre_scan import FibreScan    # noqa: E402
 from star_detect import detect, without_piezos, DEFAULTS as DETECT_DEFAULTS  # noqa: E402
 
@@ -498,7 +504,13 @@ class Server(object):
         self.t_saved = 0.0
         out = cfg["out_folder"]
         self.last_file = os.path.join(out if os.path.isabs(out) else os.path.join(HERE, out), "last_found.json")
+        self.calib = Calibration(HERE, cfg["centre"], cfg.get("calibration"), self._say)
         threading.Thread(target=self._remember, daemon=True).start()
+
+    def _say(self, text):
+        print(time.strftime("%H:%M:%S ") + text, flush=True)
+        if self.io is not None:
+            self.io.lines.append(time.strftime("%H:%M:%S ") + text)
 
     # ------------------------------------------------------------------ commands
     def _busy(self):
@@ -558,13 +570,13 @@ class Server(object):
             if not ps or ps.get("star_alt_deg") is None:
                 return {"ok": False, "message": "the altitude of the star is not known yet (no solved image)"}
             c, tilt = self.cfg["centre"], 90.0 - ps["star_alt_deg"]
-            last = self._last_found()
-            if last is not None and time.time() - last["t"] < 12 * 3600 and abs(last["tilt"] - tilt) < 15:
+            last, el_dir = self._last_found(), self._el_dir()
+            if (last is not None and time.time() - last["t"] < 12 * 3600 and abs(last["tilt"] - tilt) < 15
+                    and last.get("el_dir") in (None, el_dir)):
                 centre = tuple(last["ref_pix"][k] + c["slope"][k] * (tilt - last["tilt"]) for k in (0, 1))
                 self.centre_from = "where the star was found at " + time.strftime("%H:%M", time.localtime(last["t"]))
             else:
-                centre = tuple(c["pixel"][k] + c["slope"][k] * tilt for k in (0, 1))
-                self.centre_from = "the calibration in fi_search.toml"
+                centre, self.centre_from = self.calib.centre(tilt, el_dir)
         if x and y:
             self.centre_from = "given"
         self.centre = [round(v, 1) for v in centre]
@@ -584,17 +596,29 @@ class Server(object):
         except (OSError, ValueError):
             return None
 
+    def _el_dir(self):
+        return (self.watch.get("deputy_robot") or {}).get("el_dir")
+
     def _remember(self):
         while True:
-            time.sleep(5.0)
+            time.sleep(4.0)
             s = self.search
             ps = self.watch.get("deputy_plate_solver") or {}
             if (s is None or s.state != "HOLDING" or not s.result or not s.result.get("centred") or ps.get("star_alt_deg") is None
-                    or time.time() - s.t_spot > 5.0 or time.time() - self.t_saved < 30.0):
+                    or time.time() - s.t_spot > 5.0 or self._scanning()):
                 continue
+            tilt, pixel, el_dir = 90.0 - ps["star_alt_deg"], list(s.result["ref_pix"]), self._el_dir()
+            simulated = bool(ps.get("sim_sky"))
+            try:
+                self.calib.sample(self.io.name, time.time(), pixel, tilt, el_dir, self._in_fibre(s), simulated,
+                                  fi_target=[round(v, 2) for v in s.c["target"]], navis_off_arcsec=self._navis_off())
+            except Exception as e:      # it must never end this thread
+                print("calibration: %r" % (e,), flush=True)
+            if time.time() - self.t_saved < 30.0 or (simulated and not self.calib.c["allow_simulated"]):
+                continue        # an indoor dry run says nothing about where the star will be tonight
             try:
                 with open(self.last_file + ".new", "w") as f:
-                    json.dump({"t": time.time(), "tilt": 90.0 - ps["star_alt_deg"], "ref_pix": list(s.result["ref_pix"])}, f)
+                    json.dump({"t": time.time(), "tilt": tilt, "ref_pix": pixel, "el_dir": el_dir}, f)
                 os.replace(self.last_file + ".new", self.last_file)
                 self.t_saved = time.time()
             except (OSError, KeyError, TypeError) as e:
@@ -606,7 +630,35 @@ class Server(object):
             os.remove(self.last_file)
         except OSError:
             pass
-        return {"ok": True, "message": "the next FS.start begins at the calibration in fi_search.toml"}
+        return {"ok": True, "message": "the next FS.start begins at " + self.calib.centre(0.0, self._el_dir())[1]}
+
+    def _in_fibre(self, s):
+        """Has FS.fibre seen this star's light behind the fibre, with the target where it is now?"""
+        scan = self.scan
+        if scan is None or self.scan_io.search is not s or scan.state != "IN_FIBRE":
+            return False
+        return math.hypot(*(scan.result["target"][k] - s.c["target"][k] for k in (0, 1))) < 0.5
+
+    def _navis_off(self):
+        """How far Navis, which carries the FI camera, is from where it should point. Only noted down."""
+        ps = self.watch.get("navis_plate_solver") or {}
+        if not ps.get("star_pixel") or "ref_pix" not in ps or time.time() - ps.get("star_t_local", 0.0) > 30.0:
+            return None
+        return 1.458 * math.hypot(*(ps["star_pixel"][k] - ps["ref_pix"][k] for k in (0, 1)))
+
+    def calibration(self):
+        ps = self.watch.get("deputy_plate_solver") or {}
+        alt = ps.get("star_alt_deg")
+        return self.calib.status(None if alt is None else 90.0 - alt, self._el_dir())
+
+    def calibration_save(self):
+        return dict(self.calib.save(), calibration=self.calibration())
+
+    def calibration_discard(self):
+        return dict(self.calib.discard(), calibration=self.calibration())
+
+    def calibration_undo(self):
+        return dict(self.calib.undo(), calibration=self.calibration())
 
     # ------------------------------------------------------------------ the pixel of the fibre (fibre_scan.py)
     def _scanning(self):
@@ -678,7 +730,7 @@ class Server(object):
         ps = self.watch.get("deputy_plate_solver") or {}
         out = {"state": "IDLE", "note": "", "running": self._busy(), "ready": ok, "problem": why,
                "ref_pix": ps.get("ref_pix"), "star_pixel": ps.get("star_pixel"), "centre": self.centre, "centre_from": self.centre_from,
-               "fibre": self._fibre_status()}
+               "fibre": self._fibre_status(), "calibration": self.calibration()}
         s, io = self.search, self.io
         if s is not None:
             out["hold"] = None if s.hold_since is None else {
@@ -720,7 +772,11 @@ if __name__ == "__main__":
                        ("reset", "Back to the plate solver's own reference pixel"),
                        ("fibre", "Find the pixel of the fibre with the science camera [radius px[, step px[, exposure ms]]]"),
                        ("fibre_stop", "Stop that; the target goes back"),
-                       ("forget", "Forget where the star was last found")):
+                       ("forget", "Forget where the star was last found"),
+                       ("calibration", "The default star tracker pixel and a new one measured on the sky"),
+                       ("calibration_save", "Make the new one the default"),
+                       ("calibration_discard", "Throw the new one away"),
+                       ("calibration_undo", "Back to the default before the last one saved")):
         c.def_("FS." + name, getattr(server, name), text)
     print("FI search server on port %s" % server.cfg["port"], flush=True)
     while True:

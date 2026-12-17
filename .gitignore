@@ -139,3 +139,6 @@ dmypy.json
 .pyre/
 
 servers/robot_controller/src/*.d
+
+# measured on the sky, belongs to one telescope (servers/fi_search/calibration.py)
+servers/fi_search/calibration.json*

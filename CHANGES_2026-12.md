@@ -744,6 +744,27 @@ Tested, **none of it on the real robots or the sky**:
     fibre found every time, to 0.05 to 0.5 pixels; 87 % and 86 % of the light went in with 3" of jitter, 72 % and 60 % with Sinistra's
     jitter of 9 December (calm part), 36 % and 25 % (windy part).
 
+## 7n. The star itself calibrates the star tracker pixel (17 December)
+
+While the search server holds the star on the fibre's pixel of the FI camera, the place of the star on the deputy's star
+tracker is the calibration that so far needed a laser in the lab (and is from October 2025). New `servers/fi_search/calibration.py`:
+- It is measured by itself: the median over up to two minutes, once the star has been held steadily for 30 s; again
+  after `FS.fibre` has seen the light behind the fibre (`in_fibre`). Noted down in `servers/fi_search/calibration.json` (not in git).
+- It is only a proposal. `FS.calibration_save` makes it the default from which later searches start, instead of `[centre] pixel`
+  in `fi_search.toml`; `FS.calibration_discard`, `FS.calibration_undo`; `FS.calibration` shows it, also in `FS.status`. The same on the
+  control PC: `star_to_fibre.py calibration [--save | --discard | --undo]`; `run` reports the new pixel at its end.
+- Other altitudes: carried over with `[centre] slope`, as before. Not used when the telescope leans to the other side (`el_dir`).
+- Made with the simulated sky: marked, cannot be saved. The simulated sky no longer leaves a "where the star was last found" either.
+- The plate solver's own reference pixel (`Sinistra_astrometry.toml`) stays as it is: tracking starts there, the search
+  moves the star to the calibrated pixel with its first step.
+
+Tested offline only, **not on the real robots or the sky**: `test_calibration.py` (23 checks), and the whole simulated chain with the
+star 36 star tracker pixels (8.5') from where the calibration of 2025 expects it. The spiral needed 90 points to find it; the new pixel was
+0.4 px (5") from the true one; after saving it and restarting the servers the next search found the star at its first point.
+
+`tools/night/pyxis_night.py` (and with it `star_to_fibre.py`) now keeps one connection per server. With a new one for every request it
+once hung for good in a test, inside libzmq on Windows; the robots and their servers were not affected.
+
 ## 8. Still open / not verified
 
 - The closed loop ran on Navis and Sinistra on 9 December with proportional gains only. The PI loop of 7j has

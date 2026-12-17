@@ -8,6 +8,8 @@ From a chosen star to its light in the fibre, one step after the other (2026-12-
     python star_to_fibre.py run --go --to search       stop after the step "search"
     python star_to_fibre.py run --go --from lock       begin at the step "lock"
     python star_to_fibre.py watch                      read-only: one line every few seconds
+    python star_to_fibre.py calibration                read-only: was the star tracker pixel measured again?
+    python star_to_fibre.py calibration --save         make the new pixel the default (--discard, --undo)
     python star_to_fibre.py stop                       end everything, robots standing
 
 Steps:
@@ -25,6 +27,9 @@ A step that is already done is skipped, so after a problem the same command can 
 fails, the steps before it stay on (the robots go on tracking). Nothing here has any knowledge of its own: every loop
 runs in the servers on the robots, so this program may be interrupted at any time. Interrupting it does NOT stop the
 robots; "stop" does. "stop" is not an emergency stop: for that use the switch of the motor power.
+
+While the star is held on the fibre, the search server measures which pixel of the deputy's star tracker belongs to it
+and notes it down. "run" reports it at the end. It is the default for the next nights only after "calibration --save".
 """
 import argparse
 import json
@@ -593,6 +598,48 @@ class Night(object):
         raise StepFailed("目标周围 ±10 像素里，科学相机上都看不到光。可能的原因：星太暗（加长 --science-exposure）；光纤没接到合束器；"
                          "光谱不在读出的窗口里（fi_search.toml 的 [fibre] window）")
 
+    # -------------------------------------------------------------- the star tracker pixel, measured again
+    def calibration_text(self, c):
+        """Lines about the calibration in FS.status / FS.calibration."""
+        new, now = c.get("proposed"), c.get("default")
+        if not new:
+            return ["星敏感器的标定像素：没有新的。%s" % (
+                "现在用的默认值是 (%.1f, %.1f)（高度 %.0f° 时），来自%s" % (tuple(now["pixel"]) + (now["altitude_deg"], self.calibration_from(now["from"]))) if now else "")]
+        out = ["星敏感器的新标定像素：(%.1f, %.1f)，高度 %.0f° 时，%s 测的，%d 秒里最多偏离 %.1f 像素，%s" % (
+            tuple(new["pixel"]) + (new["altitude_deg"], new["when"], new["seconds"], new["spread_px"],
+                                   "科学相机确认过光进了光纤" if new["in_fibre"] else "星在光纤相机的目标像素上，还没有用科学相机确认"))]
+        out.append("现在的默认值是 (%.1f, %.1f)，来自%s，差 %.1f 像素，也就是 %.1f 角分" % (
+            tuple(new["default"]) + (self.calibration_from(new["default_from"]), new["shift_px"], new["shift_arcmin"])))
+        if new["simulated"]:
+            out.append("这是在模拟天空里测的，不算数，存不了")
+        else:
+            out.append("已经记下来，但还没存成默认值。先问 Shan：要存就运行 star_to_fibre.py calibration --save，不要就 --discard")
+        return out
+
+    @staticmethod
+    def calibration_from(text):
+        m = re.search(r"saved on (.+)", text)
+        return " %s 存的标定" % m.group(1) if m else " 2025 年 10 月的室内标定（fi_search.toml）"
+
+    def calibration_report(self, wait_s):
+        """At the end of "run": wait until the pixel has been measured in this hold, then tell."""
+        s = self.ask_json("FS", "status")
+        if s.get("state") != "HOLDING" or "calibration" not in s:
+            return
+        run, fibre = s.get("file", "").replace(".csv", ""), (s.get("fibre") or {}).get("state") == "IN_FIBRE"
+
+        def there():
+            c = self.ask_json("FS", "calibration")
+            new = c.get("proposed")
+            return c if new and new["run"] == run and (new["in_fibre"] or not fibre) else None
+        c = there()
+        if not c and wait_s:
+            self.say("再等一会儿，等星稳定，记下它在星敏感器上的像素")
+            c = self.wait(there, wait_s, 2.0)
+        c = c or self.ask_json("FS", "calibration")
+        for text in self.calibration_text(c):
+            self.say(text)
+
     # -------------------------------------------------------------- everything
     def line(self):
         out = []
@@ -655,7 +702,23 @@ def cmd_run(night, args):
         except KeyboardInterrupt:
             night.say("被打断。机器人不会因此停下；要停下，运行 star_to_fibre.py stop")
             return 130
+    if args.go and last >= STEPS.index("search"):
+        night.calibration_report(90)
     return 0
+
+
+def cmd_calibration(night, args):
+    command = "calibration" + ("_save" if args.save else "_discard" if args.discard else "_undo" if args.undo else "")
+    r = night.ask_json("FS", command)
+    if not r or "default" not in r.get("calibration", r) and "proposed" not in r.get("calibration", r):
+        print("搜索程序不回话，或版本太旧（Navis 上的 fi_search.py）")
+        return 1
+    if command != "calibration":
+        done = {"_save": "存好了，以后的搜索从这个像素开始", "_discard": "新的不要了，默认值没变", "_undo": "退回到上一个默认值"}[command[11:]]
+        night.say(done if r.get("ok") else "没有成功：%s" % r.get("message"))
+    for text in night.calibration_text(r.get("calibration", r)):
+        night.say(text)
+    return 0 if r.get("ok", True) else 1
 
 
 def cmd_watch(night, args):
@@ -731,6 +794,11 @@ def main(argv=None):
     p.add_argument("--every", type=float, default=5.0)
     p.add_argument("--seconds", type=float, default=0.0, help="stop after this long (0: until interrupted)")
     sub.add_parser("stop", help="end everything, robots standing")
+    p = sub.add_parser("calibration", help="the star tracker pixel measured on the sky (without option: only show it)")
+    p = p.add_mutually_exclusive_group()
+    p.add_argument("--save", action="store_true", help="make the new pixel the default for the next searches")
+    p.add_argument("--discard", action="store_true", help="throw the new pixel away")
+    p.add_argument("--undo", action="store_true", help="back to the default before the last one saved")
     args = parser.parse_args(argv)
     for name, value in (("target", None), ("exposure", 20.0), ("gain", 24.0), ("rings", "4,8,13")):
         if not hasattr(args, name):
@@ -742,6 +810,8 @@ def main(argv=None):
         return cmd_run(night, args)
     if args.command == "watch":
         return cmd_watch(night, args)
+    if args.command == "calibration":
+        return cmd_calibration(night, args)
     return cmd_stop(night)
 
 

@@ -28,6 +28,7 @@ import math
 import os
 import subprocess
 import sys
+import threading
 import time
 
 try:
@@ -84,20 +85,31 @@ def load_setup():
     return setup
 
 
+_sockets = threading.local()
+
+
 def ask(ip, port, command, timeout_ms=3000):
-    """One request, one reply (text). None if nobody answers."""
-    s = _ctx.socket(zmq.REQ)
-    s.setsockopt(zmq.LINGER, 0)
-    s.RCVTIMEO = timeout_ms
-    s.SNDTIMEO = timeout_ms
-    s.connect("tcp://%s:%d" % (ip, port))
+    """
+    One request, one reply (text). None if nobody answers.
+
+    One socket per server, kept (2026-12-17): with a new one for every request this program once hung for good inside
+    libzmq on Windows, where making a socket sends a megabyte through a local connection and waits for it.
+    """
+    kept = _sockets.__dict__
+    key = "%s:%s" % (ip, port)
+    s = kept.get(key)
+    if s is None:
+        s = kept[key] = _ctx.socket(zmq.REQ)
+        s.setsockopt(zmq.LINGER, 0)
+        s.connect("tcp://" + key)
+    s.RCVTIMEO = s.SNDTIMEO = timeout_ms
     try:
         s.send_string(command)
         return s.recv_string()
     except zmq.ZMQError:
-        return None
-    finally:
+        del kept[key]       # a late answer must not be taken for the next one
         s.close()
+        return None
 
 
 def ask_json(ip, port, command, timeout_ms=3000):
