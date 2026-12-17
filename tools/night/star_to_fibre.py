@@ -5,6 +5,7 @@ From a chosen star to its light in the fibre, one step after the other (2026-12-
     python star_to_fibre.py status                     read-only: which steps are done
     python star_to_fibre.py run --target Achernar      preview: what would be done, nothing is sent
     python star_to_fibre.py run --target Achernar --go do it. THE ROBOTS MOVE.
+    python star_to_fibre.py run --target 24.4285,-57.2368 --name Achernar --go     by coordinates, keeping the name
     python star_to_fibre.py run --go --to search       stop after the step "search"
     python star_to_fibre.py run --go --from lock       begin at the step "lock"
     python star_to_fibre.py watch                      read-only: one line every few seconds
@@ -185,7 +186,9 @@ class Night(object):
             return self._wanted
         m = re.fullmatch(r"\s*([-+\d.]+)\s*,\s*([-+\d.]+)\s*", text)
         if m:
-            self._wanted = float(m.group(1)) % 360.0, float(m.group(2)), "RA %s Dec %s" % m.groups()
+            # 2026-12-17: --name keeps the star's name in the target server when it is given by coordinates
+            name = (getattr(self.args, "name", None) or "").strip() or "RA %s Dec %s" % m.groups()
+            self._wanted = float(m.group(1)) % 360.0, float(m.group(2)), name
             return self._wanted
         sys.path.insert(0, os.path.join(HERE, "..", "..", "gui", "classes"))
         import simbad_mirror
@@ -782,6 +785,7 @@ def main(argv=None):
     sub.add_parser("status", help="read-only: which steps are done")
     p = sub.add_parser("run", help="do the steps (preview without --go)")
     p.add_argument("--target", help="star name (SIMBAD), or RA,DEC in degrees")
+    p.add_argument("--name", help="with --target RA,DEC: the star's name, kept in the target server (default: 'RA ... Dec ...')")
     p.add_argument("--go", action="store_true", help="really do it: the robots move")
     p.add_argument("--from", dest="first", default=STEPS[0], choices=STEPS)
     p.add_argument("--to", default=STEPS[-1], choices=STEPS)
@@ -800,7 +804,7 @@ def main(argv=None):
     p.add_argument("--discard", action="store_true", help="throw the new pixel away")
     p.add_argument("--undo", action="store_true", help="back to the default before the last one saved")
     args = parser.parse_args(argv)
-    for name, value in (("target", None), ("exposure", 20.0), ("gain", 24.0), ("rings", "4,8,13")):
+    for name, value in (("target", None), ("name", None), ("exposure", 20.0), ("gain", 24.0), ("rings", "4,8,13")):
         if not hasattr(args, name):
             setattr(args, name, value)
     night = Night(load_setup(), args)
