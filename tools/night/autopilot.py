@@ -957,6 +957,8 @@ class Autopilot(object):
         s = await self.ask_js("fs", "FS.status")
         if not s:
             raise ActionFailed("the search server does not answer (fi_search.py on Navis)", "搜索程序不回话（Navis 上的 fi_search.py）")
+        if s.get("state") != "HOLDING":
+            await self.lock_off_for_search()
         attempts = [None] + rings if s.get("running") else rings
         for n in attempts:
             if n is not None:
@@ -984,6 +986,24 @@ class Autopilot(object):
                     raise ActionFailed("the search ended: %s %s" % (state, s.get("note", "")), "搜索结束了：%s %s" % (state, s.get("note", "")))
         raise NeedsPerson("not found with %d rings. Hold a sheet of paper in front of the collecting lens: does %s's light get there?" % (rings[-1], self.deputy),
                           "%d 圈都没找到。在收光镜头前放一张白纸，看 %s 的光有没有照进来" % (rings[-1], self.deputy), 120.0)
+
+    async def lock_off_for_search(self):
+        """
+        The search moves the robot in small steps and checks that the spot follows; a fine lock left on from before
+        (the robot was carried, the search server restarted) holds the spot still against it, and its small camera
+        window hides most of the field. So it goes off first; the lock step puts it on again after the search.
+        """
+        t = await self.ask_js("fi", "FI.tiptilt_status")
+        if not t.get("flag"):
+            return
+        reply = plain(await self.ask("fi", "FI.enable_tiptiltservo 0", SLOW_S)) or "no answer"
+        self.doing("search", "fine lock off before searching: %s" % reply, "搜索前先关细锁：%s" % reply)
+        if "off" not in reply and "already" not in reply:
+            raise ActionFailed("the fine lock did not go off before the search: %s" % reply, "搜索前细锁关不掉：%s" % reply)
+        for k in ("fi:tt", "fi:status", "fi:params"):
+            self.obs[k].t_ask = 0.0
+        await asyncio.sleep(1.0)
+        await self.until("fi_cam", 8.0)
 
     async def act_lock(self):
         t = await self.ask_js("fi", "FI.tiptilt_status")
