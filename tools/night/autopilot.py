@@ -41,6 +41,7 @@ import re
 import signal
 import statistics
 import sys
+import tempfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -61,6 +62,96 @@ TICK_S = 0.25
 STAGES = [("robots", "Robots ready", "机器人就绪"), ("target", "Target", "设目标"), ("track", "Tracking", "跟踪"),
           ("leds", "LEDs seen", "看到灯"), ("align", "Pupil aligned", "光瞳对准"), ("search", "Star on FI camera", "光纤相机找到星"),
           ("lock", "Fine lock", "细锁"), ("fibre", "In the fibre", "进光纤")]
+
+
+def run_files(setup):
+    """Lock, pid and stop-request files of the autopilot of this Pyxis (one per state machine address), in the temp folder."""
+    key = re.sub(r"[^0-9A-Za-z]", "-", "%s_%s" % (setup["FSM"]["ip"], setup["FSM"]["port"]))
+    base = os.path.join(tempfile.gettempdir(), "pyxis_autopilot_" + key)
+    return base + ".lock", base + ".pid", base + ".stop"
+
+
+class RunLock(object):
+    """
+    Held while 'autopilot.py run --go' runs: a second one for the same Pyxis is refused (two would fight over the
+    robots), and 'stop' can tell whether one runs. The operating system lets go of it when the process ends, however
+    it ends.
+    """
+
+    def __init__(self, path):
+        self.path, self.f = path, None
+
+    def take(self):
+        f = open(self.path, "a+b")
+        try:
+            if os.name == "nt":
+                import msvcrt
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            f.close()
+            return False
+        self.f = f
+        return True
+
+    def free(self):
+        if self.f is not None:
+            self.f.close()
+            self.f = None
+
+
+def read_pid(path):
+    try:
+        with open(path) as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def end_running(setup, say):
+    """
+    'stop' first ends an 'autopilot.py run' that is still going (it would start everything again): it asks it to end
+    (a stop-request file it looks for 4 times a second), and if it has not ended within 4 s, ends its process.
+    Returns True if none runs any more.
+    """
+    lock_path, pid_path, stop_path = run_files(setup)
+    probe = RunLock(lock_path)
+    if probe.take():
+        probe.free()
+        return True
+    with open(stop_path, "w") as f:
+        f.write("%.3f" % time.time())
+    try:
+        end = time.time() + 4.0
+        while time.time() < end:
+            if probe.take():
+                probe.free()
+                say("the running autopilot ended when asked", "在运行的自动驾驶按要求结束了")
+                return True
+            time.sleep(0.1)
+        pid = read_pid(pid_path)
+        say("the running autopilot (pid %s) did not end within 4 s: ending its process" % pid,
+            "在运行的自动驾驶（pid %s）4 秒内没结束：直接结束它的进程" % pid)
+        if pid:
+            try:
+                os.kill(pid, signal.SIGTERM)   # on Windows: TerminateProcess
+            except OSError:
+                pass
+        end = time.time() + 3.0
+        while time.time() < end:
+            if probe.take():
+                probe.free()
+                return True
+            time.sleep(0.1)
+        return False
+    finally:
+        try:
+            os.remove(stop_path)
+        except OSError:
+            pass
 
 
 class ActionFailed(Exception):
@@ -438,7 +529,14 @@ class Autopilot(object):
                 return False, "pupil alignment not running", "光瞳对准没开"
             if a is None:
                 return False, "no new alignment measurement", "没有新的对准测量"
-            ok = max(abs(a[0]), abs(a[1])) < ALIGN_USABLE_MM
+            # reached at 5 mm, or below 10 mm when it has stopped getting better (8 s within 1 mm); then kept while
+            # below 10 mm. The search pauses while the alignment still moves the deputy fast (its tracking is off by
+            # more than 300" then): starting it at the first reading below 10 mm cost 10-20 s of pauses in the sim.
+            far = max(abs(a[0]), abs(a[1]))
+            last = [h for h in self.align_hist if now - h[0] < 8.0]
+            settled = len(last) >= 4 and last[-1][0] - last[0][0] > 6.0 and \
+                max(max(abs(h[1]), abs(h[2])) for h in last) - min(max(abs(h[1]), abs(h[2])) for h in last) < 1.0
+            ok = far < ALIGN_USABLE_MM and (self.nodes["align"].ok or far < ALIGN_OK_MM or settled)
             return ok, "pupil up/down %+.1f mm, sideways %+.1f mm" % a, "光瞳 上下 %+.1f mm，左右 %+.1f mm" % a
         if key == "fi_cam":
             t = self.fresh("fi:tt", 5.0, now)
@@ -470,6 +568,9 @@ class Autopilot(object):
             dd = t.get(d, {}) if isinstance(t.get(d), dict) else {}
             if not dd.get("on"):
                 return False, "fine lock off", "细锁没开"
+            if ((self.fresh("fs", 5.0, now) or {}).get("fibre") or {}).get("running"):
+                # the scan moves the target, so the lock comes and goes; the scan waits for it itself (WAITING)
+                return True, "fine lock on; the scan for the fibre watches it", "细锁开着；找光纤的程序自己盯着它"
             if not dd.get("locked"):
                 return False, "fine lock on, not locked (%.0f%% seen)" % (100 * dd.get("found", 0)), \
                     "细锁开着，还没锁住（%.0f%% 时间看到星）" % (100 * dd.get("found", 0))
@@ -979,9 +1080,21 @@ class Autopilot(object):
                 continue
             n.task = asyncio.ensure_future(self.run_node(key))
 
+    def stop_asked(self):
+        """'autopilot.py stop' wants this run to end (see end_running)."""
+        path = getattr(self, "stop_path", None)
+        try:
+            return bool(path) and os.path.exists(path)
+        except OSError:
+            return False
+
     async def supervise(self):
         while not self.quit:
             t = time.monotonic()
+            if self.stop_asked():
+                self.event("ending: 'autopilot.py stop' asked for it", "结束：autopilot.py stop 要求结束")
+                self.write_status()
+                return 0
             try:
                 await self.look_once()
                 now = time.time()
@@ -1160,19 +1273,40 @@ def main(argv=None):
                  ("exposure", 20.0), ("gain", 24.0), ("science_exposure", 0.0), ("go", False)):
         if not hasattr(args, k):
             setattr(args, k, v)
-    ap = Autopilot(load_setup(), args)
+    setup = load_setup()
+    ap = Autopilot(setup, args)
     if os.name == "nt":
         signal.signal(signal.SIGBREAK, lambda *_: os._exit(130)) if hasattr(signal, "SIGBREAK") else None
+    lock = None
     try:
         if args.command == "stop":
+            if not end_running(setup, ap.event):
+                ap.event("!the running autopilot could not be ended: the robots are stopped anyway, but it may start them again",
+                         "！在运行的自动驾驶结束不了：照样停机器人，但它可能又把它们开起来")
             return asyncio.run(ap.stop_all())
         ap.target = parse_target(args.target, args.name)
+        if args.go:
+            lock_path, pid_path, ap.stop_path = run_files(setup)
+            lock = RunLock(lock_path)
+            if not lock.take():
+                lock = None
+                ap.event("another autopilot already runs for this Pyxis (pid %s): nothing done. 'autopilot.py stop' ends it." % read_pid(pid_path),
+                         "这台 Pyxis 已经有一个自动驾驶在跑（pid %s）：什么都没做。要结束它：autopilot.py stop" % read_pid(pid_path))
+                return 3
+            with open(pid_path, "w") as f:
+                f.write(str(os.getpid()))
+            try:
+                os.remove(ap.stop_path)     # left over from a stop that could not tidy up
+            except OSError:
+                pass
         return asyncio.run(ap.run())
     except KeyboardInterrupt:
         ap.event("interrupted: the robots are not stopped by this; use 'autopilot.py stop'", "被打断。机器人不会因此停下；要停下，运行 autopilot.py stop")
         return 130
     finally:
         ap.bus.close()
+        if lock is not None:
+            lock.free()
 
 
 if __name__ == "__main__":
