@@ -134,7 +134,7 @@ def ideal_places(star_az_deg, d_m, deputies, led_behind_m=0.055, camera_m=0.0):
 # ----------------------------------------------------------------- reach (plan 6.2, 6.3)
 def common_min_alt(robots, min_target_alt=45.0):
     """Lowest altitude every robot can reach after turning its body: 90 - the smallest max tilt, and the
-    control programs' own minimum (star_to_fibre.py: 45 deg)."""
+    control programs' own minimum (autopilot.py and star_to_fibre.py: 45 deg)."""
     tilts = [r["max_tilt_deg"] for r in robots]
     return max(min_target_alt, 90.0 - min(tilts)) if tilts else min_target_alt
 

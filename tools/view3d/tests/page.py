@@ -17,7 +17,8 @@ import time
 import urllib.request
 
 CHROME = [r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-          r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"]
+          r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+          "/usr/bin/google-chrome", "/usr/bin/chromium"]          # Linux: the tests of the aggressive-optimisation branch
 
 
 def _free_port():
@@ -112,7 +113,8 @@ class Page:
                 ["--headless=new", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] if self.headless else [])
         self.proc = subprocess.Popen([exe, "--remote-debugging-port=%d" % self.port,
                                       "--user-data-dir=" + self.profile, "--no-first-run", "--no-default-browser-check",
-                                      "--disable-extensions", "--window-size=%d,%d" % (self.width, self.height)] + mode + self.extra + ["about:blank"],
+                                      "--disable-extensions", "--window-size=%d,%d" % (self.width, self.height)] + mode + self.extra +
+                                     (["--no-sandbox"] if hasattr(os, "geteuid") and os.geteuid() == 0 else []) + ["about:blank"],
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         t0 = time.time()
         while True:

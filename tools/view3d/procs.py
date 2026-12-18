@@ -60,6 +60,8 @@ def end_job(j):
 def popen(args, breakaway=False, **kw):
     """subprocess.Popen without a console window; breakaway: outside the job this program runs in, when that job
     allows it (the launcher's does); where it does not (a terminal's own job), started inside it."""
+    if _K is None:      # not Windows (the tests on Linux, aggressive-optimisation branch): a session of its own instead
+        return subprocess.Popen(args, start_new_session=breakaway, **kw)
     flags = NO_WINDOW | (BREAKAWAY if breakaway else 0)
     try:
         return subprocess.Popen(args, creationflags=flags, **kw)
@@ -78,7 +80,7 @@ def _times(h):
 
 def created(pid):
     if _K is None:
-        return None
+        return _posix_created(pid)
     h = _K.OpenProcess(0x1000, False, int(pid))        # PROCESS_QUERY_LIMITED_INFORMATION
     if not h:
         return None
@@ -91,8 +93,52 @@ def created(pid):
         _K.CloseHandle(h)
 
 
+def _posix_created(pid):
+    """Not Windows: the start time of a running process from /proc (clock ticks since boot), or None."""
+    try:
+        with open("/proc/%d/stat" % int(pid)) as f:
+            fields = f.read().rsplit(")", 1)[1].split()
+        return None if fields[0] == "Z" else int(fields[19])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+class _PosixRunning:
+    """Running on Linux (the tests): the same methods, with signals."""
+
+    def __init__(self, pid, when):
+        self.pid, self.when, self.returncode = int(pid), int(when), None
+        if _posix_created(self.pid) != self.when:
+            raise ProcessLookupError(pid)
+
+    def poll(self):
+        if self.returncode is None and _posix_created(self.pid) != self.when:
+            self.returncode = 1
+        return self.returncode
+
+    def wait(self, timeout=None):
+        import time
+        end = None if timeout is None else time.time() + timeout
+        while self.poll() is None and (end is None or time.time() < end):
+            time.sleep(0.05)
+        return self.poll()
+
+    def kill(self):
+        if self.poll() is None:
+            import signal
+            try:
+                os.kill(self.pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+
 class Running:
     """A process this program did not start itself (an earlier run of it did), with the Popen methods used here."""
+
+    def __new__(cls, pid, when):
+        if _K is None:
+            return _PosixRunning(pid, when)
+        return super().__new__(cls)
 
     def __init__(self, pid, when):
         self.pid = int(pid)

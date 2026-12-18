@@ -1,11 +1,12 @@
-"""Runs one star_to_fibre.py for the command program and stands guard over it (plan 10.3). Started outside the
-launcher's job, so closing the 3-D window does not end a tracking run halfway (star_to_fibre.py's own checks, such as
-stopping when the tilt goes the wrong way, go on); the command program, started again, finds it by the state file.
+"""Runs one tools/night/autopilot.py (star_to_fibre.py before the aggressive-optimisation branch) for the command
+program and stands guard over it (plan 10.3). Started outside the launcher's job, so closing the 3-D window does not end
+a run halfway (the autopilot's own checks, such as stopping when the tilt goes the wrong way, go on); the command
+program, started again, finds it by the state file.
 
-  - before starting star_to_fibre.py, and every 0.1 s while it runs, reads the panel's status file itself: an
+  - before starting the autopilot, and every 0.1 s while it runs, reads the panel's status file itself: an
     emergency stop pressed since the command program took the request (another 'pressed' time) or one still at work
     ends it at once
-  - star_to_fibre.py runs in a job of its own that ends with this guard: ending the guard ends star_to_fibre.py
+  - the autopilot runs in a job of its own that ends with this guard: ending the guard ends the autopilot
   - writes what happened into the state file: pid and creation time of the guard, the star, the exit code, why
 
     python track_guard.py --panel STATUS.JSON --estop-seen JSON --state STATE.JSON --out LOG.TXT --star JSON -- CMD ...

@@ -3,10 +3,11 @@
     python tests/test_command.py        (about 5 minutes)
 
   - from the card in the page to 'Tracking' with no other help: the card's button starts view_command.py's
-    star_to_fibre.py, the progress line goes Ready ... Tracking from the robots' own states
+    autopilot.py, the progress line goes Ready ... Tracking from the autopilot's own stages, and the autopilot goes on
+    towards the fibre by itself (aggressive-optimisation branch; until then star_to_fibre.py --to track)
   - the command program refuses: a wrong token, a wrong origin, a second command while one runs, the panel not
     running, an emergency stop, an old reading, a star out of reach; and in live mode with allow_tracking = false
-  - the Stop button (a normal stop) runs star_to_fibre.py stop, and the robots stop tracking
+  - the Stop button (a normal stop) runs autopilot.py stop, and the robots stop tracking
   - an emergency stop pressed on the panel ends the program the command program started within 1 s
 """
 import json
@@ -117,24 +118,28 @@ def main():
             p.eval("document.querySelector('#card button[data-act=track]') && document.querySelector('#card button[data-act=track]').click()")
             t_click = time.time()
             r = p.wait_for("window.PYXIS.picker.cmd && window.PYXIS.picker.cmd.running", timeout=20)
-            ok(bool(r), "the command program started star_to_fibre.py")
+            ok(bool(r), "the command program started autopilot.py")
             r2 = post(cport, "track", star, origin, token)
             ok(not r2["ok"] and "still running" in r2["message"], "a second command while it runs: %s" % r2["message"])
-            k = p.wait_for("window.PYXIS.frame && window.PYXIS.picker.progress(window.PYXIS.frame) >= 5 && "
+            k = p.wait_for("window.PYXIS.frame && window.PYXIS.picker.progress(window.PYXIS.frame) >= 3 && "
                            "window.PYXIS.picker.progress(window.PYXIS.frame)", timeout=240, every=1.0)
-            ok(k == 5, "progress reached Tracking after %.0f s" % (time.time() - t_click))
+            ok(k and k >= 3, "progress reached Tracking after %.0f s (step %s)" % (time.time() - t_click, k))
             f = fakes.frame(sport)
             ok(all(f["robots"][n]["loop_status"] == 4 and f["robots"][n]["st_status"] == 3 for n in ("Navis", "Sinistra")),
                "both robots track (ROBOT_TRACK, ST_SLEW_CLOSE)")
             ok(f["target"] and f["target"]["name"] == "Test star", "the target server has the star's name (--name)")
             p.shot(os.path.join(OUT, "command_tracking.png"))
             s = post(cport, "status", {}, origin, token)
-            # star_to_fibre.py --to track ends when tracking is reached
-            t1 = time.time()
-            while s["running"] and time.time() - t1 < 60:
-                time.sleep(1)
-                s = post(cport, "status", {}, origin, token)
-            ok(s["exit"] == 0, "star_to_fibre.py --to track ended by itself with 0 (%s)" % s["exit"])
+            a = s.get("autopilot") or {}
+            ok([x.get("key") for x in a.get("stages", [])] == ["robots", "target", "track", "leds", "align", "search", "lock", "fibre"]
+               and all(x["ok"] for x in a["stages"][:3]), "the command program passes the autopilot's stages on (%s)" %
+               [(x.get("key"), x.get("ok")) for x in a.get("stages", [])])
+            # the autopilot does not end at Tracking: it goes on to the LEDs, the pupil, the search, ... by itself
+            time.sleep(10)
+            s = post(cport, "status", {}, origin, token)
+            k = p.eval("window.PYXIS.picker.progress(window.PYXIS.frame)")
+            ok(s["running"] and k >= 4, "10 s later the autopilot still runs, at step %s (%s)" % (
+                k, p.eval("document.getElementById('runbar').innerText")))
             # the Stop button: a normal stop
             p.eval("window.PYXIS.picker.post(window.PYXIS.frame.cmd_port, 'stop', {})")
             t1 = time.time()
@@ -163,10 +168,10 @@ def main():
                 break
             time.sleep(0.05)
         dt = time.time() - t1
-        ok(not s["running"] and dt < 1.0, "emergency stop: star_to_fibre.py ended after %.2f s (at most 1)" % dt)
+        ok(not s["running"] and dt < 1.0, "emergency stop: autopilot.py ended after %.2f s (at most 1)" % dt)
         ok(s["why"] == "ended by the emergency stop", "and the command program says why")
         P.estop = None
-        subprocess.call([sys.executable, "-u", os.path.join(fakes.CFG["pyxis_repo"], "tools", "night", "star_to_fibre.py"), "stop"],
+        subprocess.call([sys.executable, "-u", os.path.join(fakes.CFG["pyxis_repo"], "tools", "night", "autopilot.py"), "stop"],
                         env=W.env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
         logs = os.path.join(fakes.VIEW, "logs")
         day = [x for x in os.listdir(logs) if x.startswith("view_command_") and x.endswith(".log")]   # not view_command_run.json

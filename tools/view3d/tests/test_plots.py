@@ -7,8 +7,8 @@
   - the fibre camera plot: the spot's distance to the target (pixels) agrees with the simulated truth (the world's
     own spot on the fibre camera at that moment);
   - the page draws both plots without an error, and the stage line goes setup -> track -> ... -> fibre.
-The run is star_to_fibre.py on world.py (real state machine, plate solvers and search server; simulated robots and
-cameras), the same as ../sim.
+The run is autopilot.py (star_to_fibre.py before the aggressive-optimisation branch) on world.py (real state machine,
+plate solvers and search server; simulated robots and cameras), the same as ../sim.
 """
 import json
 import math
@@ -42,8 +42,8 @@ def main():
     P = fakes.FakePanel(W)
     port = fakes.free_port()
     st = fakes.start_state(["--fake", W.port_setup, "--no-record"], port, {"PYXIS_VIEW_PANEL_STATUS": P.path})
-    tool = os.path.join(fakes.CFG["pyxis_repo"], "tools", "night", "star_to_fibre.py")
-    log = open(os.path.join(OUT, "plots_star_to_fibre.txt"), "w", encoding="utf-8")
+    tool = os.path.join(fakes.CFG["pyxis_repo"], "tools", "night", "autopilot.py")
+    log = open(os.path.join(OUT, "plots_autopilot.txt"), "w", encoding="utf-8")
     run = None
     get = lambda: json.loads(urllib.request.urlopen("http://127.0.0.1:%d/api/frame" % port, timeout=3).read())  # noqa: E731
     fs_points, spot_pairs, stages, shots, best, dets = [], [], [], set(), [], {}

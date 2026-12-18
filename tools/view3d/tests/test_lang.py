@@ -6,8 +6,8 @@
      the test uses a copy of the config in a temporary folder, so the real choice is not touched), a new page opens in
      it, the dry run's console follows it, and switching back gives the English page again
   2. the simulated Pyxis through the whole chain in Chinese (dry_run.py, as the desktop icon starts it): the card of
-     the test star and of 20 other stars, Track from the card, then alignment, spiral search, fine lock and fibre with
-     star_to_fibre.py; the four views; a camera picture
+     the test star and of 20 other stars, Track from the card, and the autopilot it starts going on by itself through
+     alignment, spiral search, fine lock and fibre; the four views; a camera picture
   3. the night of 9 December replayed in Chinese, 21:00 to 21:56 at 40 times the speed
 
 All along, every text on the page and every text drawn in the two plots and on the camera picture is collected, and
@@ -37,7 +37,7 @@ os.makedirs(OUT, exist_ok=True)
 fails = []
 
 ALLOWED = {"Navis", "Sinistra", "Dextra", "Test", "star", "LED", "LEDs", "mm", "px", "GB", "ERROR", "HIGH", "OVER", "OFF",
-           "el_dir", "star_to_fibre.py", "allow_tracking", "false", "view3d_config.toml", "Esc", "SIMBAD", "Claude",
+           "el_dir", "autopilot.py", "allow_tracking", "false", "view3d_config.toml", "Esc", "SIMBAD", "Claude",
            "English", "dry", "run", "DRY", "RUN", "Enter", "Chrome", "Pyxis", "fps",
            "Map_base"}                                              # a raw error code from a server, shown as it is
 ALLOWED |= {"alf", "bet", "gam", "del", "eps", "zet", "eta", "tet", "iot", "kap", "lam", "ksi", "omi", "rho", "sig", "tau",
@@ -236,34 +236,28 @@ def part_dry_run(e, sweep):
         t0 = time.time()
         while time.time() - t0 < 150:
             sweep.take(p)
-            st = p.eval("document.getElementById('stage').textContent")
-            cmd = p.eval("JSON.stringify(window.PYXIS.picker.cmd)") or ""
-            if st == "跟踪中" and '"running":false' in cmd and time.time() - t0 > 10:
+            if p.eval("document.getElementById('stage').textContent") == "跟踪中":
                 break
             time.sleep(1)
         ok(p.eval("document.getElementById('stage').textContent") == "跟踪中", "Track from the card in Chinese: tracking after %.0f s" % (time.time() - t0))
         p.shot(os.path.join(OUT, "lang_zh_tracking.png"))
         p.eval("window.PYXIS.picker.close(); 1")
-        # the rest of the chain
-        env = dict(os.environ, PYXIS_NIGHT_OVERRIDE=e["PYXIS_NIGHT_OVERRIDE"], PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
-        tool = os.path.join(fakes.CFG["pyxis_repo"], "tools", "night", "star_to_fibre.py")
-        ra, dec = e["star"]
-        log = open(os.path.join(OUT, "lang_star_to_fibre.txt"), "w", encoding="utf-8")
-        r = subprocess.Popen([sys.executable, "-u", tool, "run", "--target", "%.6f,%.6f" % (ra, dec), "--name", "Test star", "--go"],
-                             env=env, stdout=log, stderr=subprocess.STDOUT)
-        stages, shots = set(), {}
+        # the rest of the chain: the autopilot the card started goes on by itself (aggressive-optimisation branch)
+        stages, shots, bars = set(), {}, set()
         t0 = time.time()
-        while r.poll() is None and time.time() - t0 < 600:
+        while time.time() - t0 < 600:
             sweep.take(p)
             st = p.eval("document.getElementById('stage').textContent")
             stages.add(st)
+            bars.add(p.eval("(b => b ? b.innerText : '')(document.getElementById('runbar'))") or "")
             if st not in shots:
                 shots[st] = 1
                 p.shot(os.path.join(OUT, "lang_zh_stage_%d.png" % len(shots)))
+            if st == "光进光纤":
+                break
             time.sleep(1)
-        log.close()
-        ok(r.returncode == 0, "the rest of the chain ran to the end (%s, %.0f s): stages seen %s" % (r.returncode, time.time() - t0, sorted(stages)))
-        ok("光进光纤" in stages, "the last stage shows as 光进光纤")
+        ok("光进光纤" in stages, "the autopilot went on by itself to the fibre (%.0f s): stages seen %s" % (time.time() - t0, sorted(stages)))
+        ok(any("星光进光纤" in b for b in bars), "the run bar says what it does in Chinese (%s)" % sorted(bars)[-1:])
         time.sleep(2)
         sweep.take(p)
         p.shot(os.path.join(OUT, "lang_zh_fibre.png"))
@@ -276,6 +270,12 @@ def part_dry_run(e, sweep):
         ok(cjk == ["中文"], "switched back: no Chinese left on the page but the button (%s)" % cjk[:8])
         ok(p.eval("document.getElementById('stage').textContent") == "Light into the fibre", "the top line is English again")
         p.shot(os.path.join(OUT, "lang_en_fibre.png"))
+        # the autopilot holds the star until it is stopped: the run bar's Stop
+        p.eval("document.querySelector('#runbar button').click(); 1")
+        t0 = time.time()
+        while time.time() - t0 < 120 and p.eval("!!(window.PYXIS.picker.cmd && window.PYXIS.picker.cmd.running)"):
+            time.sleep(1)
+        ok(not p.eval("!!(window.PYXIS.picker.cmd && window.PYXIS.picker.cmd.running)"), "the run bar's Stop ended the autopilot (%.0f s)" % (time.time() - t0))
 
 
 def part_replay(cfgp, sweep):

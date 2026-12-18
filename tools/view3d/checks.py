@@ -82,7 +82,7 @@ def card(frame, site, cfg, star, now, command_busy=None):
     max_turn = float(lim.get("max_turn_deg", 45.0))
     for t in d["turns"]:
         if t["turn_deg"] is None:
-            add(False, "%s: pointing unknown; star_to_fibre.py looks first and refuses more than %.0f°" % (t["name"], max_turn), blocking=False)
+            add(False, "%s: pointing unknown; the autopilot looks first and refuses more than %.0f°" % (t["name"], max_turn), blocking=False)
         else:
             add(abs(t["turn_deg"]) <= max_turn, "%s turns %.0f° (at most %.0f°)" % (t["name"], abs(t["turn_deg"]), max_turn))
 
@@ -177,7 +177,7 @@ def card(frame, site, cfg, star, now, command_busy=None):
         add(True, "el_dir fits the side each tube leans to" + (" (%s: side from el_dir, no star image yet)" % ", ".join(unseen) if unseen else ""),
             blocking=False)
     if unseen:
-        add(False, "%s: lean side not seen in a star image yet; star_to_fibre.py stops if the tilt goes the wrong way" % ", ".join(unseen),
+        add(False, "%s: lean side not seen in a star image yet; the autopilot stops if the tilt goes the wrong way" % ", ".join(unseen),
             blocking=False)
 
     # the whole way within each robot's tilt limit (both axes turn at once; checked every 1 deg)

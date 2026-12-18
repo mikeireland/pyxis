@@ -1,5 +1,5 @@
 """The command program's actions one at a time, and the emergency stop at every moment of them (the review of
-2026-12-18, items 1, 3 and 5). star_to_fibre.py is replaced by tests/stubs/stub_tool.py and the state program's
+2026-12-18, items 1, 3 and 5). autopilot.py is replaced by tests/stubs/stub_tool.py and the state program's
 checks by a small stand-in: nothing here can reach a robot.
 
     python tests/test_command_edges.py        (about 2 minutes)
@@ -12,7 +12,7 @@ checks by a small stand-in: nothing here can reach a robot.
   E  the command program started again while its run goes on: it finds the run; its Stop ends it
   F  the window closed (the launcher's job ended) while a run goes on: the run goes on; an emergency stop still ends
      it within 1 s (its guard reads the panel itself)
-  G  the guard started after the press: does not start star_to_fibre.py at all
+  G  the guard started after the press: does not start autopilot.py at all
 """
 import http.server
 import json
@@ -185,7 +185,7 @@ def main():
     res = c2.stop()
     time.sleep(1.0)
     ok(guard.poll() is not None and tool_pid and procs.created(tool_pid) is None and "run end" not in tool(),
-       "E: and its Stop ends it, star_to_fibre.py with it (guard exit %s; tool %s)" % (guard.poll(), tool()))
+       "E: and its Stop ends it, autopilot.py with it (guard exit %s; tool %s)" % (guard.poll(), tool()))
     ok(not c2.status()["running"], "E: then it says it is not running")
 
     # F: the window closed: the command program ran in the launcher's job, which is ended
@@ -223,7 +223,7 @@ def main():
     r = subprocess.run([sys.executable, "-u", os.path.join(VIEW, "track_guard.py"), "--panel", PANEL, "--estop-seen", json.dumps("00:00:00"),
                         "--state", os.path.join(tmp, "g.json"), "--out", os.path.join(tmp, "g.txt"), "--", sys.executable, "-u", STUB, "run"],
                        timeout=20, env=env)
-    ok(r.returncode != 0 and "run begin" not in tool(), "G: guard started after a press: star_to_fibre.py not started (%s)" %
+    ok(r.returncode != 0 and "run begin" not in tool(), "G: guard started after a press: autopilot.py not started (%s)" %
        json.load(open(os.path.join(tmp, "g.json"))).get("why"))
     print("\n%d failed" % len(fails) if fails else "\nall passed")
     return 1 if fails else 0

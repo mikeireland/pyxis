@@ -55,7 +55,7 @@ SAMPLES = [
     "Fresh readings from Navis and Sinistra", "No fresh reading from Navis, Sinistra",
     "Out of reach: below the horizon", "Out of reach: lower than 55° (Navis tilts at most 35°; tracking needs 45°)",
     "Can be tracked for hours", "Can be tracked for 163 min", "Only 7 min left above 55°",
-    "Navis: pointing unknown; star_to_fibre.py looks first and refuses more than 45°", "Sinistra turns 12° (at most 45°)",
+    "Navis: pointing unknown; the autopilot looks first and refuses more than 45°", "Sinistra turns 12° (at most 45°)",
     "Target server not answering: cannot tell which star the robots track now",
     "Switching from alf Eri: pointing of Navis and Sinistra unknown, so the turn cannot be told (up to 3° allowed)",
     "Switching from alf Eri: turn 1.2° (up to 3° allowed)",
@@ -72,7 +72,7 @@ SAMPLES = [
     "Navis, Sinistra: el_dir does not fit the side the tube leans to: the elevation would turn the wrong way",
     "Sinistra: el_dir not reported (robot control)", "el_dir fits the side each tube leans to",
     "el_dir fits the side each tube leans to (Sinistra: side from el_dir, no star image yet)",
-    "Sinistra: lean side not seen in a star image yet; star_to_fibre.py stops if the tilt goes the wrong way",
+    "Sinistra: lean side not seen in a star image yet; the autopilot stops if the tilt goes the wrong way",
     "Navis would tilt 40° (at most 35°); Sinistra would tilt 47° (at most 45°)",
     "Every robot stays within its tilt limit all the way",
     "Sinistra: place unknown, cannot tell whether its LEDs stay in view",
@@ -90,12 +90,12 @@ SAMPLES = [
     "Not started: emergency stop pressed while it was being prepared",
     "Not started: the panel stopped running while it was being prepared",
     "Started", "Stopped", "Stopped.", "refused", "The command program does not answer.",
-    "star_to_fibre.py stop could not confirm every robot stands: look", "checking", "stopping the old star",
+    "autopilot.py stop could not confirm every robot stands: look", "checking", "stopping the old star",
     # view_state baseline box
     "not a number", "0.5 to 2.5 m",
 ]
 # words that may stay as they are in Chinese: names, file names, codes
-KEEP = {"Navis", "Sinistra", "Dextra", "Test", "star", "alf", "Eri", "el_dir", "star_to_fibre.py", "allow_tracking", "false",
+KEEP = {"Navis", "Sinistra", "Dextra", "Test", "star", "alf", "Eri", "el_dir", "autopilot.py", "allow_tracking", "false",
         "view3d_config.toml", "ERROR", "GB", "mm", "Map_base", "at", "timed", "out", "replay", "test", "stop", "LED"}
 
 JS = r"""
