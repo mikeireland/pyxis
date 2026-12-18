@@ -37,7 +37,8 @@ the coarse metrology camera on Navis sees both its LEDs (the dashed box). The ba
 - a deputy that is lifted or tilted stops tracking by itself (its robot controller sees accelerometer readings that cannot
   be true). Once its LEDs have stood still for 10 s, the run levels it and turns it to the star again. Hands off it then.
   Lifted earlier, while it still turns to the star, it is turned to the star again once it has stood still for 10 s;
-- a Stop (this window, the GUI, `stop_STprocess`, `RC.stop`) is respected: the run ends and says why.
+- a Stop (this window, the GUI, `stop_STprocess`, `RC.stop`) is respected: the run ends and says why, and nothing moves
+  the stopped deputy afterwards (since 18 December its pupil alignment is stopped too; it used to translate it on).
 
 After that, alignment, spiral search, fine lock and fibre run by themselves. The run's own words (in Chinese) are in
 `logs/track_*.txt`, and why it stopped shows on the card. `python dry_run.py` shows all of it on the simulated robots:

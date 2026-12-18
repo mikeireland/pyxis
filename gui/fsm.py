@@ -182,6 +182,10 @@ class FSM:
         # (possibly non-zero) translation that has not been stopped yet. _halt_deputy only acts then.
         self.cm_moving = {"DextraRobotControl": False, "SinistraRobotControl": False}
         self.cm_led = {} # Local fix 2026-12-09: freshness of the LED measurement, see _cm_leds_fresh
+        # 2026-12-18: has the alignment of this deputy worked with the deputy tracking a star, and is it waiting
+        # because the deputy no longer tracks (logged once). See _cm_deputy_stopped.
+        self.cm_with_tracking = {"Dextra": False, "Sinistra": False}
+        self.cm_held = {"Dextra": False, "Sinistra": False}
         self.range_proc = {"Dextra": None, "Sinistra": None} # Local fix 2026-12-09: see goto_range
         # Local fix 2026-12-08: deputy battery monitoring, one BatteryMonitor per robot with a
         # DeputyAux server (created in _add_client). See _process_battery.
@@ -574,6 +578,57 @@ class FSM:
         except Exception as e:
             print(f"Could not stop the alignment translation of {deputyRC_name}: {e}")
 
+    def _cm_deputy_stopped(self, deputy):
+        """2026-12-18: True if the pupil alignment of this deputy must send nothing on this pass, because the deputy
+        has stopped tracking.
+
+        In the robot controller an alignment step (RC.receive_AlignmentError) only changes the sideways and vertical
+        velocities of a robot that tracks (ROBOT_TRACK); a robot that does not track is TRANSLATED by it
+        (robotControllerServerFuncs.cpp). So when a deputy that tracked with its alignment on was stopped (Stop on its
+        Robot Control tab, RC.stop, stop_STprocess; or by itself: lifted, motor board lost), the next alignment step
+        set it moving again, and the alignment went on moving it for as long as it was on: Stop did not stop it (seen
+        in the simulation: Stop pressed 3 s after Start Align, and Sinistra was moved another 40 mm). Now, once the
+        alignment has worked with the deputy tracking (its robot controller in ROBOT_TRACK, or its star tracker
+        process running), and its robot controller says that it is no longer in ROBOT_TRACK:
+          - the alignment sends no step; a translation it has sent since its last zero (possibly after the stop,
+            before a status read showed it) is set to zero (_halt_deputy);
+          - while the star tracker process of this state machine runs, the alignment waits: that process either
+            brings the robot back to tracking (SOFT_RESET), or finds within ST_OFF_S that somebody else stopped it
+            and goes to STOP;
+          - otherwise the alignment process is stopped, as the star tracker process is (see _st_robot_off): whoever
+            stopped the robot wanted it to stop. Start Align to go on.
+        An alignment that was started on a deputy that does not track (by translation, e.g. indoors) is not changed,
+        and nothing is changed while the robot controller's status is not known."""
+        rc = self.clients.get(deputy + "RobotControl")
+        status = rc.status if rc is not None else None
+        if not isinstance(status, dict) or "loop_status" not in status:
+            return False
+        tracking = status["loop_status"] == 4 # ROBOT_TRACK
+        st_state = self.star_tracker_states.get(deputy, StarTrackerState.STOP)
+        if tracking or st_state != StarTrackerState.STOP:
+            self.cm_with_tracking[deputy] = True
+        if tracking or not self.cm_with_tracking[deputy]:
+            if self.cm_held[deputy]:
+                self.cm_held[deputy] = False
+                self._log_event(self.status_logs["Event"], "info", "CM-Align", f"{deputy}: tracking again; the pupil alignment goes on.")
+            return False
+        self._halt_deputy(deputy + "CoarseMet")
+        why = state_name(RC_GSS_STATES, status["loop_status"]) + (f", {status['fault']}" if status.get("fault") else "")
+        if st_state != StarTrackerState.STOP:
+            if not self.cm_held[deputy]:
+                self.cm_held[deputy] = True
+                self._log_event(self.status_logs["Event"], "info", "CM-Align",
+                                f"{deputy}: not tracking ({why}) while its star tracker process is {st_state.name}: "
+                                "the pupil alignment does not move it until it tracks again.")
+            return True
+        setattr(self, deputy.lower() + "_coarse_met_state", CoarseMetState.STOP)
+        self.cm_led.pop(deputy + "CoarseMet", None)
+        self.cm_with_tracking[deputy] = self.cm_held[deputy] = False
+        self._log_event(self.status_logs["Event"], "error", "CM-Align",
+                        f"{deputy}: no longer tracking ({why}): pupil alignment stopped. Each alignment step would move "
+                        "a robot that does not track, and whoever stopped it wanted it to stop. Start Align to go on.")
+        return True
+
     CM_LED_STALE_S = 3.0 # s without a new LED measurement before the deputy is stopped
 
     def _cm_leds_fresh(self, deputyMet_name, signature):
@@ -730,6 +785,8 @@ class FSM:
 
     def stop_CMalign(self, deputy_name):
         """Stop the pupil alignment process of the specified deputy"""
+        if deputy_name in self.cm_with_tracking: # 2026-12-18, see _cm_deputy_stopped
+            self.cm_with_tracking[deputy_name] = self.cm_held[deputy_name] = False
         if deputy_name == "Dextra":
             self.dextra_coarse_met_state = CoarseMetState.STOP
             self.cm_led.pop("DextraCoarseMet", None) # Local fix 2026-12-09
@@ -756,6 +813,8 @@ class FSM:
             return f"Not started: {deputy_name} is being moved to a set distance. Stop that first."
         # Local fix 2026-12-09: the first LED reading after a start is a baseline only.
         self.cm_led.pop(f"{deputy_name}CoarseMet", None)
+        if deputy_name in self.cm_with_tracking: # 2026-12-18, see _cm_deputy_stopped
+            self.cm_with_tracking[deputy_name] = self.cm_held[deputy_name] = False
         if deputy_name == "Dextra":
             self.dextra_coarse_met_state = CoarseMetState.RESET
         elif deputy_name == "Sinistra":
@@ -1314,6 +1373,10 @@ class FSM:
                 CMstate = getattr(self, state_attr)
 
                 if self.clients[CoarseMet].socket.connected and CMstate != CoarseMetState.STOP:
+                    # 2026-12-18: nothing that would move a deputy that has stopped tracking, see _cm_deputy_stopped
+                    if self._cm_deputy_stopped(CoarseMet[:-len("CoarseMet")]):
+                        time.sleep(0.01)
+                        continue
                     if CMstate == CoarseMetState.RESET:
                     # If the DextraCoarseMet is connected, and the camera is running, we can transition to FINDING_LEDS
                         # Local fix 2026-12-08: the status is the parsed JSON reply {"camstate": "..."},

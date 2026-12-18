@@ -845,6 +845,62 @@ the real robots**:
 - All of it on Linux (in the cloud). Not run, Windows only: `tests/test_command_edges.py` parts D to G,
   `tests/test_launcher.py`, and the last part of `tests/test_lang.py` (it needs the replay of 9 December).
 
+## 7q. A deputy that somebody has stopped is not pushed by its pupil alignment any more (18 December)
+
+Found while comparing with the `aggressive-optimisation` branch, then checked on its own: after the Stop on Sinistra's
+Robot Control tab, its pupil alignment (Start Align; `star_to_fibre.py` leaves it on) set it moving again within 0.2 s and
+went on. Each alignment step sends `RC.receive_AlignmentError`. In ROBOT_TRACK the robot controller only sets the sideways
+and vertical velocities, but in any other state it calls `translate_robot` (`robotControllerServerFuncs.cpp`): a robot that
+has been stopped is translated again, some 6 times a second. Nothing in the state machine looked whether the deputy still
+tracked. Seen in the simulation on master ec2d7ad (the real `fsm.py`, `star_to_fibre.py` and `fi_search.py`):
+- Stop 3 s after the alignment started (pupil 45 mm off): Sinistra moved another 41 mm within a minute, still moving. The
+  run went on (the alignment "converged" by translating the stopped robot) and failed at the search.
+- Stop when the spiral search started, or after the run (light in the fibre), or the state machine's own Stop
+  (`stop_STprocess Sinistra`): 2 to 4 mm a minute, still moving after a minute; the alignment stayed on.
+- Jogged with the Y button after a Stop: the alignment overrode the jog (0.6 mm instead of 18 mm), then moved it 4 mm.
+- Lifted (its robot controller stops tracking by itself): the alignment drove its wheels in the air.
+A move to a set distance (Go to distance, 7g) does the same: it sends a velocity every second.
+
+**State machine (`gui/fsm.py`, `_cm_deputy_stopped`)**: once the deputy has tracked during its alignment, the alignment
+does not move it while it does not track (RC.status `loop_status`, read every 0.5 s); a translation already sent is set to
+zero. While its star tracker process is still on (the first 3 s after a Stop, or a reset that turns it back to the star),
+the alignment waits and goes on once it tracks again. Once that process is STOP (stopped, or found not tracking for 3 s,
+7m), the alignment is stopped as with Stop Align, and the event log says why; Start Align to go on. An alignment started on
+a deputy that does not track (indoors, no star) works as before.
+
+**GUI (`gui/classes/RobotControlWidget.py`)**: the Stop button of Sinistra or Dextra, after the Stop has gone to the robot,
+sends `stop_CMalign` and `stop_range` to the state machine (3 s timeout; if it does not answer, the tab says so, and that
+the alignment may still be on). Not for Navis, and not when a jog button is let go.
+
+**`tools/night/star_to_fibre.py`**: while the run waits for the alignment, a robot that stops tracking (stopped, lifted, a
+fault; after 3 s) ends the run, and the deputy's alignment is stopped; so does any run that ends while the deputy does not
+track. With the state machine above this changes nothing; with an older one the deputy is pushed for some 3 s instead of
+until somebody presses Stop Align. The step "robots" now also clears the fault a lift leaves (RC.start, then RC.stop, as
+the GUI's Start button; nothing moves), so that the same command can be given again after a lift.
+
+What changes for the operator: the state machine's Stop for a deputy (`stop_STprocess`) now also ends its alignment. After
+a Stop, the same `run --go` brings the deputy back: it tracks again, its LEDs are seen standing still for 3 s, then the
+alignment starts again.
+
+Tested offline only (simulated robots; not on the real robots):
+- `sim/test_chain.py stopped` (new, 13 checks). After the run, the Stop as a panel or an older GUI sends it (robot commands
+  only): the state machine stopped the alignment after 3.7 s, Sinistra moved 0.00 mm in 30 s. `run --go` brought it back to
+  the fibre. Lifted: alignment stopped after 3.8 s, no step that would move it in the air. Set down, run again (the fault
+  cleared), Stop while it aligns: the run ended after 4.2 s and said why, Sinistra moved 0.02 mm. On master ec2d7ad the
+  same test fails: 165 alignment steps in 30 s after the Stop, 80 while lifted, the alignment never stopped.
+- `sim/test_jog.py`: 9 new checks (23 in all). Stop on Sinistra: the robot first, then `stop_CMalign` and `stop_range`;
+  nothing for Navis or a jog button let go; state machine silent: the robot is stopped all the same, the tab waits 3 s and
+  says so; the next Stop reaches it again.
+- The real `RobotControlWidget` (Qt offscreen) on the simulated robots, Stop 3 s after the alignment started: one alignment
+  step got through (0.16 s, 0.5 mm), the alignment was stopped after 0.3 s, the run ended and said why. Stop after the
+  run, then the Y button held for 6 s: Sinistra moved the 17.9 mm asked, and not at all once it was let go. Only the new
+  `star_to_fibre.py` with the old state machine: the run stopped the alignment after 3.5 s; Sinistra had moved 11 mm.
+- Also passed: `sim/test_chain.py chain faults elevation operator far manual early calibration` (69 checks), and the
+  Robot View's `tests/test_command.py` and `tests/test_stop_switch.py` (headless Chrome). All of it on Linux (in the cloud).
+
+To use it: `git pull` on Navis and restart `fsm.py` (the main part); start the GUI on the control PC again.
+`star_to_fibre.py` is read afresh at each run.
+
 ## 8. Still open / not verified
 
 - The closed loop ran on Navis and Sinistra on 9 December with proportional gains only. The PI loop of 7j has
@@ -859,6 +915,9 @@ the real robots**:
 - Putting the deputy in place by hand (7p) has not been tried with the real robots. Whether a deputy that is lifted level
   stops tracking by itself is not known: if it does not, it tracks on in the air and, set down, the closed loop brings it
   back to the star. The GUI on the control PC must be started again to have the new jog buttons.
+- 7q (nothing pushes a stopped deputy) needs `fsm.py` on Navis pulled and restarted. Until then the new GUI's Stop stops
+  the alignment through the old state machine's `stop_CMalign`, but a panel's stop, `RC.stop`, `stop_STprocess` or a lift
+  leave it pushing the deputy (a run of the new `star_to_fibre.py` stops it after some 3 s).
 
 ## Checklist for the next motion / on-sky test
 
@@ -870,4 +929,5 @@ the real robots**:
 3. Watch the first blind slew in each axis and be ready to stop it (GUI STOP, or `stop_STprocess`).
    Note whether it turns towards the star.
 4. Try the closed loop with small gains first and note the sign that works. Please add it here.
-5. For coarse-metrology alignment (Start Align), keep someone at the deputy, ready to press Stop Align.
+5. For coarse-metrology alignment (Start Align), keep someone at the deputy, ready to press Stop Align (since 7q the
+   Stop on the deputy's Robot Control tab stops its alignment too).

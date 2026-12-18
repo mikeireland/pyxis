@@ -40,6 +40,11 @@ the star again once it has stood still for 10 s (roll and pitch). A robot that s
 standing and the run ends: whoever stopped it wanted it to stop. --progress FILE writes the step and what the run waits
 for (the 3-D view shows it).
 
+A deputy that is not tracking is not pushed by its pupil alignment (2026-12-18): stopped or lifted during the alignment,
+the run ends, and whenever a run ends with the deputy not tracking, its pupil alignment is stopped too. Each alignment
+step would translate it (the robot controller does that with RC.receive_AlignmentError when it does not track). The
+state machine does the same from 18 December on; this also covers one that is older.
+
 While the star is held on the fibre, the search server measures which pixel of the deputy's star tracker belongs to it
 and notes it down. "run" reports it at the end. It is the default for the next nights only after "calibration --save".
 """
@@ -241,8 +246,11 @@ class Night(object):
             s, runs = self.loop_runs(r)
             if not s:
                 raise StepFailed("%s 的机器人控制不回话" % name)
-            if not runs or s.get("gss_state") == "ROBOT_IDLE":
-                self.say("%s：启动控制循环（RC.start，再发零速度 RC.stop）" % name)
+            # 2026-12-18: also the fault a lift leaves (it ends a run since that day, see still_tracking): RC.start clears
+            # it, as the GUI's Start button does; nothing moves. Still lifted or tipped, the tilt check below says so.
+            lifted = "accelerometer" in (s.get("fault") or "") and s.get("gss_state") != "ROBOT_TRACK"
+            if not runs or s.get("gss_state") == "ROBOT_IDLE" or lifted:
+                self.say("%s：%s（RC.start，再发零速度 RC.stop）" % (name, "清掉被抬起时留下的故障" if lifted and runs else "启动控制循环"))
                 r.rc("RC.start")
                 time.sleep(1.5)
                 r.rc("RC.stop")
@@ -593,6 +601,50 @@ class Night(object):
             return "lifted", s
         return ("fault" if fault else "stopped"), s
 
+    def still_tracking(self, off):
+        """2026-12-18: during the pupil alignment both robots must go on tracking. Each alignment step sends the deputy
+        RC.receive_AlignmentError, and its robot controller translates a deputy that does not track: the alignment
+        would push a robot that somebody has just stopped, or that is being lifted. So the run ends, and the deputy's
+        alignment is stopped (see stop_alignment_of_stopped_deputy). off: since when each robot has not been tracking
+        (kept by the caller). A moment between two states (3 s) is let pass, as in place()."""
+        now = time.time()
+        for name in self.robots:
+            st, s = self.robot_state(name)
+            if st in ("tracking", "turning", "silent"):
+                off.pop(name, None)
+                continue
+            if now - off.setdefault(name, now) < 3.0:
+                continue
+            if name == self.deputy:
+                self.stop_alignment_of_stopped_deputy()
+            if st == "stopped":
+                raise StepFailed("%s 不跟踪了，也没有报错：是有人让它停的（Stop 按钮、stop_STprocess 或 RC.stop）。"
+                                 "停它的人想让它停，所以这里不自己重新开始。要接着做，重新运行同一条命令" % name)
+            if st == "lifted":
+                raise StepFailed("%s 被抬起或倾斜了，自己停了跟踪（%s）。放好以后，重新运行同一条命令" % (name, s.get("fault")))
+            raise StepFailed("%s 自己停了：%s" % (name, s.get("fault")))
+
+    def stop_alignment_of_stopped_deputy(self):
+        """2026-12-18: stop the pupil alignment of a deputy that does not track. Each alignment step would translate it
+        (robot controller, RC.receive_AlignmentError), and whoever or whatever stopped it did not want it to move. A
+        state machine from 18 December on does this by itself; this is for one that is older. Nothing when the deputy's
+        robot controller or the state machine does not answer: then it is not known. One try each, not fsm()'s three,
+        so that a run that ends because the state machine is silent does not wait another 18 s here."""
+        s = self.robots[self.deputy].rc_status() or {}
+        if not s.get("gss_state") or s["gss_state"] == "ROBOT_TRACK":
+            return
+        where = (self.setup["FSM"]["ip"], self.setup["FSM"]["port"])
+        r = ask(where[0], where[1], "fsm_status CM", 4000)
+        m = re.search(r"'%s': <\w+\.(\w+)" % self.deputy, r or "")
+        if r is None or (m and m.group(1) == "STOP"):
+            return
+        why = s["gss_state"] + ("，%s" % s["fault"] if s.get("fault") else "")
+        if ask(where[0], where[1], "stop_CMalign %s" % self.deputy, 6000) is None:
+            self.say("！%s 不在跟踪（%s），它的光瞳对准还开着，但状态机不回话，停不了：在主界面 %s 的 Coarse Met 页按 "
+                     "Stop Align，不然对准会推它" % (self.deputy, why, self.deputy))
+            return
+        self.say("%s 不在跟踪（%s），把它的光瞳对准也停了：不然对准的每一步都会平移这台停着的机器人" % (self.deputy, why))
+
     def place(self):
         """Waits until the coarse metrology camera on Navis sees both LEDs of the deputy and the deputy stands still:
         people put it there by hand, near its place in the 3-D view (the dashed square). The one step that is not
@@ -686,9 +738,10 @@ class Night(object):
             self.say("开始光瞳对准（%s 会左右、上下慢慢挪，每秒最多 3 mm；之后一直开着）" % self.deputy)
             self.fsm_start("start_CMalign %s" % self.deputy)
         self.note(wait="align")  # for the 3D view: in place, now the pupil alignment
-        t0, good, history, last_said, seen = time.time(), 0, [], 0.0, None
+        t0, good, history, last_said, seen, off = time.time(), 0, [], 0.0, None, {}
         while True:
             time.sleep(1.0)
+            self.still_tracking(off)    # 2026-12-18
             a = self.alignment()
             if a is None:
                 continue
@@ -971,6 +1024,8 @@ def cmd_run(night, args):
         except StepFailed as error:
             night.say("[%s] 停在这一步：%s" % (CHINESE[step], error))
             night.note(failed=str(error), wait=None)
+            if args.go:
+                night.stop_alignment_of_stopped_deputy() # 2026-12-18: e.g. Stop pressed during the search
             on = [n for n, r in night.robots.items() if (r.rc_status() or {}).get("gss_state") == "ROBOT_TRACK"]
             if args.go and on:
                 night.say("%s 还在跟踪。处理好以后重新运行同一条命令；要全部停下，运行 star_to_fibre.py stop" % "、".join(on))

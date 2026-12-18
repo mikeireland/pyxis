@@ -13,6 +13,9 @@ manual     (2026-12-18) the deputy starts where Navis's camera cannot see its LE
            while the run waits ends the run, and is left standing
 early      (2026-12-18) the deputy lifted while it turns to the star, before the run asks for it: the run waits until it
            stands again, turns it to the star again, and goes on (here to the end of the pupil alignment)
+stopped    (2026-12-18) nothing moves a deputy that somebody has stopped: its pupil alignment used to translate it on and
+           on (Stop pressed after the run, lifted, Stop pressed while a run waits for the alignment); the state machine
+           now stops the alignment by itself, the run ends and says why, and the same command brings it back
 """
 import json
 import math
@@ -441,11 +444,102 @@ def early():
         w.stop()
 
 
+def fsm_process(w, kind, robot="Sinistra"):
+    """State of a process of the state machine ("ST" or "CM"): "STOP", "SLEW_CLOSE", "TRACKING", ... or "?"."""
+    try:
+        return str(w.ask(w.fsm_port, "fsm_status %s" % kind, 3000)).split("'%s': <" % robot)[1].split(">")[0].split(".")[1].split(":")[0]
+    except IndexError:
+        return "?"
+
+
+def stopped():
+    w = begin()
+    try:
+        ra, dec = w.star
+        s, nav = w.rc["Sinistra"], w.rc["Navis"]
+        progress = os.path.join(w.dir, "progress.json")
+
+        def pushes(since):
+            """Alignment steps sent to Sinistra after `since` that would move it (not zero)."""
+            return [m for t, m in list(s.seen) if t > since and m.startswith("RC.receive_AlignmentError")
+                    and any(abs(float(v)) > 1e-9 for v in m.split(None, 1)[1].split(","))]
+
+        def gui_stop():
+            """What the Stop button on Sinistra's Robot Control tab sends to the robot (stop_button_func, then the Level
+            button's command). From 2026-12-18 the GUI also stops the alignment through the state machine (test_jog.py):
+            left out here, so that this is what the state machine does by itself, as with a panel or an older GUI."""
+            w.ask(s.port, "RC.translate 1,0,0,0,0,0,0,0")
+            w.ask(s.port, "RC.translate 0,0,0,0,0,0,0,0")
+
+        code, _ = tool(w, "run", "--target", "%.5f,%.5f" % (ra, dec), "--go", "--progress", progress, quiet=True)
+        check(code == 0 and fsm_process(w, "CM") == "TRACKING", "chain done; the pupil alignment stays on (exit %s)" % code)
+        if code:
+            return
+
+        # 1. stopped after the run, the alignment on
+        time.sleep(5)
+        y0, z0, t1 = s.y_mm, s.z_mm, time.time()
+        gui_stop()
+        off = wait_for(lambda: fsm_process(w, "CM") == "STOP", 15)
+        check(bool(off), "Stop: the state machine stops its pupil alignment (%.1f s)" % (time.time() - t1))
+        time.sleep(max(0.0, t1 + 8 - time.time()))
+        y8, z8 = s.y_mm, s.z_mm
+        time.sleep(max(0.0, t1 + 30 - time.time()))
+        moved, later = math.hypot(s.y_mm - y0, s.z_mm - z0), math.hypot(s.y_mm - y8, s.z_mm - z8)
+        late = pushes(t1 + 1.5)
+        check(moved < 2.0 and later < 0.05 and not late and not s.moving(),
+              "Sinistra moved %.2f mm in all, %.3f mm after the first 8 s; %d alignment steps that would move it after "
+              "1.5 s (there used to be some 6 a second, and 4 mm a minute)" % (moved, later, len(late)))
+        check(s.state == 2 and not s.moving() and nav.state == 4 and nav.st == 3, "Sinistra is left standing; Navis goes on tracking")
+
+        # 2. the same command brings it back
+        t0 = time.time()
+        code, _ = tool(w, "run", "--go", "--progress", progress, quiet=True)
+        check(code == 0 and fsm_process(w, "CM") == "TRACKING", "the same command brings it back to the fibre (exit %s, %.0f s)" % (code, time.time() - t0))
+        part, _ = light(w, 10)
+        check(part > 0.5, "%.0f %% of the light goes in" % (100 * part))
+
+        # 3. lifted, the alignment on: nothing drives it in the air
+        t1 = time.time()
+        s.lift(6.0, turn_deg=2.0)
+        off = wait_for(lambda: fsm_process(w, "CM") == "STOP", 15)
+        check(bool(off) and bool(s.fault), "lifted: it stops tracking by itself, and its pupil alignment is stopped (%.1f s)" % (time.time() - t1))
+        late = pushes(t1 + 1.5)
+        check(not late and not s.moving(), "no alignment step that would move it after 1.5 s (%d)" % len(late))
+
+        # 4. set down; run again, and stopped while the run waits for the pupil alignment
+        time.sleep(max(0.0, t1 + 8 - time.time()))
+        w.cm.offset[1] += 30.0             # 30 mm to the side: the alignment has some way to go
+        result = []
+        run = threading.Thread(target=lambda: result.append(tool(w, "run", "--go", "--to", "align", "--progress", progress, quiet=True)))
+        run.start()
+        p = wait_for(lambda: read_progress(progress).get("wait") == "align" and read_progress(progress), 600)
+        check(bool(p) and not result and s.state == 4, "tracking again; the pupil alignment has started")
+        time.sleep(3)
+        y0, z0, t1 = s.y_mm, s.z_mm, time.time()
+        gui_stop()
+        wait_for(lambda: result, 30)
+        took = time.time() - t1
+        code, text = result[0] if result else (None, "")
+        check("清掉被抬起时留下的故障" in text, "the run first clears the fault the lift left (as the GUI's Start does)")
+        check(code == 1 and "是有人让它停的" in text and took < 10, "the run ends and says why (exit %s, %.1f s)" % (code, took))
+        time.sleep(3)
+        moved = math.hypot(s.y_mm - y0, s.z_mm - z0)
+        late = pushes(t1 + 1.5)
+        check(moved < 2.0 and not late and not s.moving() and fsm_process(w, "CM") == "STOP" and s.state == 2,
+              "Sinistra moved %.2f mm after the Stop; %d alignment steps that would move it after 1.5 s; alignment %s"
+              % (moved, len(late), fsm_process(w, "CM")))
+        check(nav.state == 4 and nav.st == 3, "Navis goes on tracking")
+        tool(w, "stop", quiet=True)
+    finally:
+        w.stop()
+
+
 SET_DOWN_S = 10.0       # as in star_to_fibre.py
 
 
 if __name__ == "__main__":
-    for part in sys.argv[1:] or ["chain", "faults", "elevation", "operator", "far", "manual", "early"]:
+    for part in sys.argv[1:] or ["chain", "faults", "elevation", "operator", "far", "manual", "early", "stopped"]:
         print("\n===== %s" % part, flush=True)
         globals()[part]()
     print("\n%d failures%s" % (len(failures), ": " + "; ".join(failures) if failures else ""))

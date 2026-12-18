@@ -2,6 +2,7 @@
 from __future__ import print_function, division
 from RawWidget import RawWidget
 from robot_states import RC_GSS_STATES, RC_ST_STATES, state_name
+from client_socket import ClientSocket
 import json
 
 try:
@@ -32,6 +33,8 @@ class RobotControlWidget(RawWidget):
         super(RobotControlWidget,self).__init__(config,IP,parent)
         self.level_mode = False
         self.jog = "" # 2026-12-18: what the last jog press sent: "track" (RC.track), "translate", or "" (nothing)
+        self.fsm_address = config.get("FSM_address") # 2026-12-18: see stop_deputy_processes (gui_main sets it)
+        self.fsm_socket = None
         self.setFocusPolicy(Qt.StrongFocus)
         self.refresh_button.setText("Status") #Change the refresh button to status button
         self.refresh_button.clicked.disconnect()  # Remove previous connections
@@ -52,6 +55,7 @@ class RobotControlWidget(RawWidget):
         self.stop_button.clicked.connect(self.stop_button_func)
         self.stop_button.clicked.connect(lambda: self.level_button.setChecked(False))  # Uncheck level button when stop is pressed
         self.stop_button.clicked.connect(self.level_button_func)
+        self.stop_button.clicked.connect(self.stop_deputy_processes) # 2026-12-18: after the Stop has gone to the robot
         button_layout.addWidget(self.stop_button)
         self.hard_stop_button = QPushButton("Disconnect", self)
         self.hard_stop_button.setFixedWidth(200)
@@ -533,6 +537,36 @@ class RobotControlWidget(RawWidget):
         self.send_to_server("RC.translate 1,0,0,0,0,0,0,0")
         print("Sending 'Stop' command")
         
+
+    FSM_STOP_TIMEOUT_MS = 3000 # 2026-12-18: see stop_deputy_processes
+
+    """ 2026-12-18: the Stop button of a deputy also ends what the state machine would set it moving with again: its
+        pupil alignment (Start Align on its Coarse Met tab) and a move to a set distance (Go to distance). Each step of
+        these sends the robot a new velocity, and the robot controller translates a robot that does not track when it
+        gets RC.receive_AlignmentError, so until now the robot moved on a fraction of a second after Stop (seen in the
+        simulation: Sinistra moved another 40 mm within a minute). Sent after the Stop has gone to the robot, so a slow
+        or absent state machine never delays the Stop itself. Nothing for Navis, and nothing when a jog button is let
+        go: that sends the same robot command, but means "stop jogging", not "stop everything". """
+    def stop_deputy_processes(self):
+        deputy = self.name[:-len("RobotControl")] if self.name.endswith("RobotControl") else ""
+        if deputy not in ("Sinistra", "Dextra") or not self.fsm_address:
+            return
+        if self.fsm_socket is None:
+            fsm_ip, fsm_port = self.fsm_address.split("://", 1)[-1].rsplit(":", 1)
+            self.fsm_socket = ClientSocket(IP=fsm_ip, Port=fsm_port, TIMEOUT=self.FSM_STOP_TIMEOUT_MS)
+        for command in ("stop_CMalign %s" % deputy, "stop_range %s" % deputy):
+            try:
+                reply = self.fsm_socket.send_command(command)
+                ok = self.fsm_socket.connected and reply == "None"
+            except Exception as e:
+                reply, ok = repr(e), False
+            if not ok:
+                self.response_label.append("Stopped, but the state machine did not confirm '%s' (%s). If Start Align or "
+                                           "Go to distance is on for %s, stop it there too, or it sets the robot moving "
+                                           "again." % (command, reply, deputy))
+                return
+        self.response_label.append("Stopped. Its pupil alignment and any move to a set distance are stopped too (state machine).")
+
     """ Disconnect the robot """
     def hard_stop_button_func(self):
         self.send_to_server("RC.disconnect")
