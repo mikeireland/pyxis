@@ -7,11 +7,19 @@ faults     the same, and while the star is in the fibre: servers that do not ans
 elevation  the telescope leans the other way than the config says: the robot must not run away
 calibration  the star tracker pixel measured while the star is in the fibre, saved, and used by the next search
 operator   somebody stops a robot directly; a stop that is lost on the way; moving a deputy that is tracking
+manual     (2026-12-18) the deputy starts where Navis's camera cannot see its LEDs: the run waits at the LED step while
+           people move it, first with the GUI's buttons while it tracks, then by lifting and carrying it; it is set
+           down turned, tracks again by itself, and the run goes on to the fibre. Then: a deputy stopped by somebody
+           while the run waits ends the run, and is left standing
+early      (2026-12-18) the deputy lifted while it turns to the star, before the run asks for it: the run waits until it
+           stands again, turns it to the star again, and goes on (here to the end of the pupil alignment)
 """
+import json
 import math
 import os
 import subprocess
 import sys
+import threading
 import time
 
 import numpy as np
@@ -311,8 +319,133 @@ def far():
         w.stop()
 
 
+def read_progress(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def wait_for(what, timeout):
+    end = time.time() + timeout
+    while time.time() < end:
+        r = what()
+        if r:
+            return r
+        time.sleep(0.2)
+    return what()
+
+
+def manual():
+    w = begin()
+    try:
+        ra, dec = w.star
+        s, nav = w.rc["Sinistra"], w.rc["Navis"]
+        w.cm.offset[1] = -900.0                     # far to the side: the camera on Navis cannot see the LEDs
+        progress = os.path.join(w.dir, "progress.json")
+        result = []
+        run = threading.Thread(target=lambda: result.append(tool(
+            w, "run", "--target", "%.5f,%.5f" % (ra, dec), "--name", "Test star", "--go", "--progress", progress, "--place-wait", 12)))
+        t0 = time.time()
+        run.start()
+        p = wait_for(lambda: read_progress(progress).get("wait") == "place" and read_progress(progress), 400)
+        check(p and p.get("step") == "align" and not result, "the run waits at the LED step instead of failing (%.0f s)" % (time.time() - t0))
+        check(s.state == 4 and s.st == 3 and nav.state == 4 and nav.st == 3, "both track while it waits")
+        time.sleep(15)
+        p = read_progress(progress)
+        check(not result and p.get("wait") == "place" and not (p.get("place") or {}).get("leds_seen"), "15 s later: still waiting, no LEDs")
+
+        # 1. moved with the GUI's Y buttons while it tracks: RobotControlWidget now sends RC.track with the velocity
+        h0 = w.cm.sideways()[1]
+        tracked, end = True, time.time() + 12
+        w.ask(s.port, "RC.track 1,0,15,0,0,0,0,0")
+        while time.time() < end:
+            tracked = tracked and s.state == 4 and s.st == 3
+            time.sleep(0.1)
+        w.ask(s.port, "RC.track 1,0,0,0,0,0,0,0")
+        h1 = w.cm.sideways()[1]
+        check(tracked and s.state == 4 and s.st == 3 and abs(h1 - h0) > 50,
+              "moved %.0f mm sideways with the Y button: it tracked all the time" % (h1 - h0))
+        check(not result and read_progress(progress).get("wait") == "place", "the run goes on waiting")
+
+        # 2. lifted, carried in front of the camera, and set down 6 degrees turned
+        s.lift(6.0, turn_deg=6.0)
+        w.cm.offset[1] += -40.0 - w.cm.sideways()[1]       # 40 mm off the line: in the camera's view
+        wait_for(lambda: s.fault and w.ask(w.fsm_port, "fsm_status ST"), 10)
+        check(bool(s.fault) and s.state == 2, "lifted: Sinistra stops tracking by itself (%s)" % s.fault[:40])
+        p = wait_for(lambda: read_progress(progress).get("wait") == "retrack" and read_progress(progress), 60)
+        check(p and p.get("robot") == "Sinistra" and not result, "set down: the run starts tracking it again (not ended)")
+        wait_for(lambda: result, 900)
+        run.join(5)
+        code, text = result[0] if result else (None, "")
+        check(code == 0, "the whole chain runs through (exit %s, %.0f s)" % (code, time.time() - t0))
+        check("被抬起或倾斜了" in text and "重新开始跟踪" in text, "it says that Sinistra was lifted and tracks again")
+        d = mean_distance(w)
+        check(d < 0.8, "the star is %.2f FI pixels from the real fibre" % d)
+        part, _ = light(w, 10)
+        check(part > 0.5, "%.0f %% of the light goes in" % (100 * part))
+        p = read_progress(progress)
+        check(p.get("done") and p.get("step") == "fibre" and not p.get("failed"), "progress file: done")
+
+        # 3. stopped by somebody while a run waits for the LEDs: the run ends, the robot is left standing
+        code, _ = tool(w, "stop", quiet=True)
+        check(code == 0 and standing(w), "stop: both standing")
+        w.cm.offset[1] = -900.0
+        result.clear()
+        run = threading.Thread(target=lambda: result.append(tool(w, "run", "--go", "--progress", progress, "--place-wait", 12, quiet=True)))
+        run.start()
+        p = wait_for(lambda: read_progress(progress).get("wait") == "place" and not result and read_progress(progress), 400)
+        check(bool(p), "tracking again, waiting for the LEDs")
+        w.ask(s.port, "RC.stop")                    # the GUI's Stop button
+        wait_for(lambda: result, 30)
+        code, text = result[0] if result else (None, "")
+        check(code == 1 and "是有人让它停的" in text, "Sinistra stopped by somebody: the run ends and says why")
+        time.sleep(3)
+        check(s.state == 2 and not s.moving() and nav.state == 4, "Sinistra is left standing; Navis goes on tracking")
+        tool(w, "stop", quiet=True)
+    finally:
+        w.stop()
+
+
+def early():
+    w = begin()
+    try:
+        ra, dec = w.star
+        s = w.rc["Sinistra"]
+        progress = os.path.join(w.dir, "progress.json")
+        result = []
+        run = threading.Thread(target=lambda: result.append(tool(
+            w, "run", "--target", "%.5f,%.5f" % (ra, dec), "--go", "--to", "align", "--progress", progress)))
+        t0 = time.time()
+        run.start()
+        turning = wait_for(lambda: s.state == 4 and s.st >= 1, 300)
+        check(bool(turning), "Sinistra starts turning to the star (%.0f s)" % (time.time() - t0))
+        time.sleep(2)
+        s.lift(8.0, turn_deg=3.0)
+        t1 = time.time()
+        p = wait_for(lambda: read_progress(progress).get("wait") == "set_down" and read_progress(progress), 30)
+        check(bool(p) and p.get("robot") == "Sinistra" and p.get("step") == "track" and not result,
+              "lifted while it turns: the run waits for it to be set down instead of ending")
+        p = wait_for(lambda: read_progress(progress).get("wait") == "retrack" and read_progress(progress), 60)
+        check(bool(p) and time.time() - t1 > 8 + SET_DOWN_S - 1,
+              "set down and still for 10 s: it is turned to the star again (%.0f s after the lift)" % (time.time() - t1))
+        wait_for(lambda: result, 600)
+        run.join(5)
+        code, text = result[0] if result else (None, "")
+        check(code == 0 and "被抬起或倾斜了" in text and "放下了" in text,
+              "the run goes on through the pupil alignment (exit %s, %.0f s)" % (code, time.time() - t0))
+        check(s.state == 4 and s.st == 3 and not read_progress(progress).get("wait"), "Sinistra tracks; the run asks for nothing")
+        tool(w, "stop", quiet=True)
+    finally:
+        w.stop()
+
+
+SET_DOWN_S = 10.0       # as in star_to_fibre.py
+
+
 if __name__ == "__main__":
-    for part in sys.argv[1:] or ["chain", "faults", "elevation", "operator", "far"]:
+    for part in sys.argv[1:] or ["chain", "faults", "elevation", "operator", "far", "manual", "early"]:
         print("\n===== %s" % part, flush=True)
         globals()[part]()
     print("\n%d failures%s" % (len(failures), ": " + "; ".join(failures) if failures else ""))

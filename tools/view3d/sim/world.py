@@ -101,8 +101,29 @@ class RC(Server):
         self.y_mm = self.z_mm = 0.0        # moved sideways / up, true
         self.raw = np.zeros(7)
         self.fault = ""
+        self.in_air_until = 0.0            # lifted by somebody until then (see lift)
+        self.hidden_yaw = 0.0              # yaw steps the robot has been turned by hand: its step counts do not see it
         super().__init__()
         threading.Thread(target=self._motors, daemon=True).start()
+
+    def lift(self, seconds, turn_deg=0.0):
+        """2026-12-18: somebody lifts the robot and puts it down `seconds` later, turned by turn_deg. As on a robot
+        (robotThread.cpp, AbortTracking): the accelerometer readings make no sense in the air, so the controller stops
+        tracking by itself, says why in "fault", and goes on sending zero velocities; the step counts do not see the
+        turn (the star tracker does). RC.track or RC.start clear the fault; tracking in the air stops again."""
+        with self.lk:
+            self._abort()
+            self.in_air_until = time.time() + seconds
+            self.hidden_yaw += turn_deg * 3600.0 / YAW_STEP
+
+    def in_air(self):
+        return time.time() < self.in_air_until
+
+    def _abort(self):
+        self.fault = "the accelerometer readings make no sense (roll 31000.000000\", pitch -42000.000000\")"
+        self.state, self.st, self.gains, self.ys, self.es = 2, 0, [0.0] * 4, 0.0, 0.0
+        self.nudge["active"] = False
+        self.vel.update(dict.fromkeys(self.vel, 0.0))
 
     def _motors(self):
         last = time.perf_counter()
@@ -130,6 +151,8 @@ class RC(Server):
             self.raw[:] = 0
             self.on = False
             return
+        if self.state == 4 and self.in_air():
+            self._abort()               # as robotThread.cpp: readings that make no sense for 0.3 s
         if self.state == 4:
             s = self.steps
             if self.st == 2:
@@ -186,6 +209,11 @@ class RC(Server):
         with self.lk:
             return float(self.steps[0] + self.steps[1] + self.steps[2]), float(self.steps[6])
 
+    def sky_angles(self):
+        """As angles(), with a turn by hand added (lift): what the sky and the coarse metrology camera see."""
+        y, e = self.angles()
+        return y + self.hidden_yaw, e
+
     def moving(self):
         with self.lk:
             return bool(np.any(np.abs(self.raw) > 40))
@@ -195,14 +223,19 @@ class RC(Server):
         with self.lk:
             V = self.vel
             if c == "status":
-                return {"roll": 10.0, "pitch": -20.0, "delta_motors": [int(v) for v in self.steps], "loop_status": self.state,
+                steps = [int(v) for v in self.steps]
+                steps[0] += int(round(self.hidden_yaw))     # the simulated sky follows the step counts (sim_sky.py)
+                air = self.in_air()
+                return {"roll": float(np.random.uniform(-40000, 40000)) if air else 10.0,
+                        "pitch": float(np.random.uniform(-40000, 40000)) if air else -20.0,
+                        "delta_motors": steps, "loop_status": self.state,
                         "gss_state": GSS[self.state], "loop_counter": self.counter, "st_status": self.st, "st_state": ST[self.st],
                         "gonio_limits": 3, "link": "ok", "fault": self.fault, "el_dir": self.el_dir, "el_dir_set": True, "el_dir_from": "config",
                         "gains": self.gains, "st_offsets": [self.az, self.alt], "offset_age_s": time.time() - self.t_off if self.t_off else -1.0,
                         "int_rates": [self.gains[2] * self.ys, self.gains[3] * self.es],
                         "nudge": {k: self.nudge[k] for k in ("active", "left", "count", "timeouts")}}
             if c == "start":
-                self.state, self.on = 1, True
+                self.state, self.on, self.fault = 1, True, ""
             elif c == "stop":
                 self.state, self.gains, self.ys, self.es = 2, [0.0] * 4, 0.0, 0.0
                 self.nudge["active"] = False
@@ -210,6 +243,8 @@ class RC(Server):
             elif c in ("translate", "track"):
                 V.update(v=a[0], x=a[1], y=a[2], z=a[3], yaw=a[6], el=a[7])
                 self.state = 2 if c == "translate" else 4
+                if c == "track":
+                    self.fault = ""     # as track_robot()
             elif c == "set_st":
                 self.st = int(a[0])
             elif c == "set_gains":
@@ -302,11 +337,22 @@ class Camera(Server):
 
 
 class CM(Camera):
-    """Coarse metrology camera looking at Sinistra's LEDs. Offsets: up/down and sideways in mm."""
+    """Coarse metrology camera looking at Sinistra's LEDs. Offsets: up/down and sideways in mm.
+    2026-12-18: the LEDs are only found while Sinistra is in the camera's view (|sideways| < view_mm[1], |up/down| <
+    view_mm[0]); otherwise, as the real server, one "LED" at a random place and the other at -1, -1, angles 0, 0 and
+    -1, -1 mm. While Sinistra is in the air (RC.lift) they jump by some 20 px from one measurement to the next."""
 
     def __init__(self, world):
         self.w, self.flash, self.offset, self.out, self.legs_mm = world, False, [9.0, -32.0], None, 1e9
+        self.view_mm = (300.0, 400.0)
         super().__init__("CM", exptime=3000.0)
+
+    def sideways(self):
+        """Up/down and sideways offsets (mm) of Sinistra's LEDs now, without noise."""
+        s = self.w.rc["Sinistra"]
+        turn = self.w.rc["Navis"].sky_angles()[0] * YAW_STEP / ARC * 1350.0     # Navis turns: the beam moves sideways
+        down = min(-s.z_mm, self.legs_mm)      # the legs end somewhere
+        return self.offset[0] + down, self.offset[1] - s.y_mm + 0.5 * turn
 
     def handle(self, m):
         c = m.split()[0][3:]
@@ -318,14 +364,22 @@ class CM(Camera):
             t = time.time()
             if self.out is None or (self.flash and self.frames == 1 and t - self.out[0] > 0.4):
                 n = np.random.normal(0, 0.05, 2)
-                turn = self.w.rc["Navis"].angles()[0] * YAW_STEP / ARC * 1350.0     # Navis turns: the beam moves sideways
-                down = min(-s.z_mm, self.legs_mm)      # the legs end somewhere
-                self.out = (t, self.offset[0] + down + n[0], self.offset[1] - s.y_mm + 0.5 * turn + n[1])
-            _, v, h = self.out
-            if c == "getLEDs":
-                return {"LED1_x": 686 + 0.1 * v, "LED1_y": 538 + 0.1 * h, "LED2_x": 789 + 0.1 * v, "LED2_y": 548 + 0.1 * h}
+                v, h = self.sideways()
+                seen = abs(v) < self.view_mm[0] and abs(h) < self.view_mm[1]
+                jump = np.random.normal(0, 12.0, 2) if s.in_air() else np.zeros(2)
+                self.out = (t, v + n[0] + jump[0], h + n[1] + jump[1], seen, np.random.uniform(0, 1400), np.random.uniform(0, 1000))
+            _, v, h, seen, rx, ry = self.out
+            if not seen:
+                if c == "getLEDs":
+                    return {"LED1_x": rx, "LED1_y": ry, "LED2_x": -1.0, "LED2_y": -1.0}
+                if c == "getDistance":
+                    return {"valid": False, "d_mm": -1.0, "d_raw_mm": -1.0, "sep_px": 1500.0, "range_scale": 1.023}
+                z = {"x": 0.0, "y": 0.0}
+                return {"alpha_1": z, "alpha_2": z, "dlt_p": {"x": -1.0, "y": -1.0}, "alpha_t": z, "exp_alpha_t": z, "d_mm": -1.0, "d_raw_mm": -1.0}
+            if c == "getLEDs":       # about 1.7 px per mm, as at 1.3 m with 2203 px/rad
+                return {"LED1_x": 686 + 1.7 * h, "LED1_y": 538 + 1.7 * v, "LED2_x": 789 + 1.7 * h, "LED2_y": 548 + 1.7 * v}
             if c == "getDistance":
-                return {"valid": True, "d_mm": 1350.0, "d_raw_mm": 1320.0, "sep_px": 150.0, "range_scale": 1.023}
+                return {"valid": True, "d_mm": 1350.0, "d_raw_mm": 1320.0, "sep_px": 103.5, "range_scale": 1.023}
             a = {"x": 0.1 + 1e-4 * v, "y": 0.1 + 1e-4 * h}
             return {"alpha_1": a, "alpha_2": a, "dlt_p": {"x": v, "y": h}, "alpha_t": a, "exp_alpha_t": a, "d_mm": 1350.0, "d_raw_mm": 1320.0}
         return super().handle(m)
@@ -539,7 +593,7 @@ class World(object):
             rc = self.rc["Sinistra"]
 
             def ask(_):
-                y, e = rc.angles()
+                y, e = rc.sky_angles()
                 return json.dumps({"delta_motors": [y, 0, 0, 0, 0, 0, e], "el_dir": rc.el_true})
             self.sky = sim_sky.SimSky(cfg, ask)
         return self.sky
@@ -553,7 +607,7 @@ class World(object):
         assert r and r["ok"], r
         if name == "Sinistra":
             st, s = r["status"], self._true_sky()
-            y, e = self.rc[name].angles()
+            y, e = self.rc[name].sky_angles()
             s.alt0, s.az0 = st["start_alt_az"]
             s.base, s.yaw0, s.el0, s.still, s.t_on, s.on = st["base"], y, e, False, time.time(), True
 

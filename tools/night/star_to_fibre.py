@@ -8,6 +8,7 @@ From a chosen star to its light in the fibre, one step after the other (2026-12-
     python star_to_fibre.py run --target 24.4285,-57.2368 --name Achernar --go     by coordinates, keeping the name
     python star_to_fibre.py run --go --to search       stop after the step "search"
     python star_to_fibre.py run --go --from lock       begin at the step "lock"
+    python star_to_fibre.py run ... --place-wait 45    wait up to 45 minutes for the deputy to be put in place (default 30)
     python star_to_fibre.py watch                      read-only: one line every few seconds
     python star_to_fibre.py calibration                read-only: was the star tracker pixel measured again?
     python star_to_fibre.py calibration --save         make the new pixel the default (--discard, --undo)
@@ -18,7 +19,9 @@ Steps:
     target   --target NAME (SIMBAD) or RA,DEC in degrees; without it the target already set is used
     stars    star tracker cameras on, one image solved on each robot: how far does it have to turn?
     track    the deputy first, then Navis: level, slew, closed loop
-    align    LED flash, pupil alignment (stays on: the baseline turns with the sky)
+    align    LED flash; waits, the robots tracking, until people have put the deputy where the coarse metrology camera
+             on Navis sees both its LEDs and it stands still (the one step done by hand); then pupil alignment (stays
+             on: the baseline turns with the sky)
     camera   fibre injection (FI) camera set for a star
     search   spiral search until the star is on the FI camera, then held on the target pixel
     lock     tip/tilt piezos on
@@ -28,6 +31,14 @@ A step that is already done is skipped, so after a problem the same command can 
 fails, the steps before it stay on (the robots go on tracking). Nothing here has any knowledge of its own: every loop
 runs in the servers on the robots, so this program may be interrupted at any time. Interrupting it does NOT stop the
 robots; "stop" does. "stop" is not an emergency stop: for that use the switch of the motor power.
+
+Putting the deputy in place (2026-12-18): moving it by hand does not end the run. Moved with the GUI's X, Y, Z buttons
+while it tracks, it goes on tracking (they send RC.track then). Lifted or tipped, its robot controller stops tracking by
+itself (the accelerometer readings make no sense): once both LEDs have been seen standing still for 10 s, it is levelled
+and turned to the star again, then the run goes on. Lifted earlier, while it still turns to the star, it is turned to
+the star again once it has stood still for 10 s (roll and pitch). A robot that somebody stopped (Stop, no fault) is left
+standing and the run ends: whoever stopped it wanted it to stop. --progress FILE writes the step and what the run waits
+for (the 3-D view shows it).
 
 While the star is held on the fibre, the search server measures which pixel of the deputy's star tracker belongs to it
 and notes it down. "run" reports it at the end. It is the default for the next nights only after "calibration --save".
@@ -53,10 +64,61 @@ TRACK_TIMEOUT_S = 420.0
 ALIGN_OK_MM, ALIGN_USABLE_MM, ALIGN_TIMEOUT_S = 5.0, 10.0, 300.0   # fi_search pauses beyond 10 mm
 FI_WINDOW = (420, 252, 500, 600)                                   # x, y, width, height: contains the whole field
 SLOW_MS = 70000             # connect, stop, reconfigure: the camera servers answer only when it is done
+# putting the deputy in place by hand (2026-12-18)
+PLACE_WAIT_MIN = 30.0       # minutes: how long the run waits for it
+LEDS_STEADY_S = 3.0         # both LEDs seen this long, standing still, before the pupil alignment starts
+LEDS_STILL_PX = 3.0         # "standing still": every LED coordinate within this (9 Dec: 0.2-1.4 mm scatter = 0.1-0.3 px)
+LEDS_MM = (400.0, 4000.0)   # the distance the pair gives must be possible: noise gives "LEDs" from 0.16 to 10 m (9 Dec)
+SET_DOWN_S = 10.0           # a robot that stopped itself because it was lifted: tracks again after this long of the above
+SET_DOWN_STILL_DEG = 1.0    # before the LED step: "set down" is roll and pitch possible (< 15 deg) and within this
+LIFTS_MAX = 5               # lifted more often than this while turning to the star: the step fails
+SEARCH_SILENT_S = 60.0      # the search server not answering this long: the step fails
 
 
 class StepFailed(Exception):
     pass
+
+
+class Lifted(StepFailed):
+    """A robot stopped tracking by itself because its accelerometer readings made no sense: lifted or tipped."""
+
+    def __init__(self, name, fault):
+        super().__init__("%s 被抬起或倾斜了，自己停了跟踪（%s）" % (name, fault))
+        self.name, self.fault = name, fault
+
+
+class Leds(object):
+    """The deputy's two LEDs as the coarse metrology camera on Navis sees them, over the last minute. Only a reading
+    that differs from the one before is a new measurement: the server repeats its last one when the flash is off or
+    nothing new was found (see _cm_leds_fresh in gui/fsm.py)."""
+
+    def __init__(self, now=None):
+        self.last, self.good = None, []
+        self.t_bad = time.time() if now is None else now
+
+    def add(self, t, pair, ok):
+        """pair: (x1, y1, x2, y2) in pixels as CM.getLEDs gives it; ok: both found, at a possible distance."""
+        if pair == self.last:
+            return
+        self.last = pair
+        if ok:
+            self.good = [g for g in self.good if t - g[0] < 60.0] + [(t, pair)]
+        else:
+            self.good, self.t_bad = [], t
+
+    def seen(self, now):
+        """Both LEDs in the last new measurement, and that not older than 3 s."""
+        return bool(self.good) and now - self.good[-1][0] < 3.0
+
+    def steady(self, now, seconds):
+        """Seen in every new measurement for at least `seconds`, and none of the four coordinates moved more than
+        LEDS_STILL_PX in that time: the deputy stands where the camera sees it."""
+        if not self.seen(now) or now - self.t_bad < seconds or now - self.good[0][0] < seconds:
+            return False
+        recent = [p for t, p in self.good if now - t <= seconds]
+        if len(recent) < max(4, int(0.6 * seconds)):
+            return False
+        return max(max(p[k] for p in recent) - min(p[k] for p in recent) for k in range(4)) < LEDS_STILL_PX
 
 
 class Night(object):
@@ -74,6 +136,10 @@ class Night(object):
             folder = os.path.join(HERE, "logs")
             os.makedirs(folder, exist_ok=True)
             self.log_file = os.path.join(folder, time.strftime("star_to_fibre_%Y%m%d.log"))
+        # 2026-12-18: for the 3-D view, which step and what the run waits for (run --go --progress FILE)
+        self.progress_file = getattr(args, "progress", None) if getattr(args, "go", False) else None
+        self.progress = {"steps": STEPS, "step": None, "wait": None, "done": False, "failed": None, "started": time.time(),
+                         "deputy": self.deputy}
 
     # -------------------------------------------------------------- talking
     def say(self, text):
@@ -82,6 +148,20 @@ class Night(object):
         if self.log_file:
             with open(self.log_file, "a", encoding="utf-8") as f:
                 f.write(line + "\n")
+
+    def note(self, **items):
+        """Writes the progress file (--progress) with these items changed. A file that cannot be written does not
+        stop the run: it is only for the 3-D view."""
+        if not self.progress_file:
+            return
+        self.progress.update(items, t=time.time(), pid=os.getpid())
+        try:
+            tmp = self.progress_file + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self.progress, f)
+            os.replace(tmp, self.progress_file)
+        except OSError:
+            pass                # Windows: the view may be reading it at this moment; the next one gets through
 
     def ask(self, prefix, command, timeout_ms=4000):
         r = ask(self.ip, self.ports[prefix], "%s.%s" % (prefix, command), timeout_ms)
@@ -288,19 +368,25 @@ class Night(object):
             time.sleep(1)
         raise StepFailed("%s 解不出星图：%s。看镜头盖、云、露水、对焦" % (name, why))
 
+    def look(self, name):
+        """Star tracker saving, one image solved: how far does it have to turn? Refuses more than --max-turn."""
+        t = self.target()
+        if t is None:
+            raise StepFailed("Target 服务器不回话")
+        self.camera_saving(name)
+        s = self.solve(name)
+        alt, az = altaz_now(*t)
+        d_az, d_alt = wrap180(az - s["az_deg"]), alt - s["alt_deg"]
+        self.say("%s 现在指向高度 %.1f°、方位 %.1f°；到目标要转：方位 %+.1f°，高度 %+.1f°" % (name, s["alt_deg"], s["az_deg"], d_az, d_alt))
+        if max(abs(d_az), abs(d_alt)) > self.args.max_turn:
+            raise StepFailed("%s 要转的角度超过 %.0f°。先用手把它摆得近一些；线缆够长的话，也可以加 --max-turn %d" % (
+                name, self.args.max_turn, math.ceil(max(abs(d_az), abs(d_alt)) / 5.0) * 5))
+
     def stars_do(self):
-        ra, dec = self.target()
         for name in self.robots:
             if self.tracking(name)[0]:
                 continue
-            self.camera_saving(name)
-            s = self.solve(name)
-            alt, az = altaz_now(ra, dec)
-            d_az, d_alt = wrap180(az - s["az_deg"]), alt - s["alt_deg"]
-            self.say("%s 现在指向高度 %.1f°、方位 %.1f°；到目标要转：方位 %+.1f°，高度 %+.1f°" % (name, s["alt_deg"], s["az_deg"], d_az, d_alt))
-            if max(abs(d_az), abs(d_alt)) > self.args.max_turn:
-                raise StepFailed("%s 要转的角度超过 %.0f°。先用手把它摆得近一些；线缆够长的话，也可以加 --max-turn %d" % (
-                    name, self.args.max_turn, math.ceil(max(abs(d_az), abs(d_alt)) / 5.0) * 5))
+            self.look(name)
         self.solved = True
 
     # -------------------------------------------------------------- 4 track
@@ -335,6 +421,54 @@ class Night(object):
             self.track_one(name, start=not ok)
 
     def track_one(self, name, start):
+        """Level, slew and close the loop on one robot. 2026-12-18: lifted or tipped meanwhile (people moving it before
+        the run asks for it), the robot stops by itself; the run then waits until it stands again, solves a star image
+        and starts it again, instead of ending."""
+        for lifts in range(LIFTS_MAX + 1):
+            try:
+                self.track_once(name, start)
+            except Lifted as lifted:
+                if lifts == LIFTS_MAX:
+                    raise StepFailed("%s 在转向星的时候第 %d 次自己停了（%s）。如果没人碰它，就是加速度计有问题" % (
+                        name, lifts + 1, lifted.fault))
+                self.wait_set_down(name, lifted.fault)
+                self.look(name)
+                start = True
+                continue
+            if lifts:
+                self.note(wait=None, robot=None)
+            return
+
+    def wait_set_down(self, name, fault):
+        """Waits until a robot that stopped itself because it was lifted or tipped stands again: roll and pitch possible
+        (under 15 deg, as robotThread.cpp asks) and within SET_DOWN_STILL_DEG for SET_DOWN_S. The LEDs cannot tell it
+        here: the deputy may still be far from where Navis's camera sees them. At most --place-wait minutes."""
+        self.say("%s 被抬起或倾斜了，自己停了跟踪（%s）。放下、站稳 %.0f 秒后，会重新调平、转向星" % (name, fault, SET_DOWN_S))
+        self.note(wait="set_down", robot=name)
+        t0, seen = time.time(), []
+        while time.time() - t0 < 60.0 * self.args.place_wait:
+            time.sleep(0.5)
+            now, s = time.time(), self.robots[name].rc_status() or {}
+            try:
+                rp = (float(s["roll"]) / 3600.0, float(s["pitch"]) / 3600.0)        # RC.status gives arcsec
+                ok = s.get("link", "ok") == "ok" and max(abs(rp[0]), abs(rp[1])) < 15.0
+            except (KeyError, TypeError, ValueError):
+                ok = False
+            if not ok:
+                seen = []
+                continue
+            seen = [x for x in seen if now - x[0] <= SET_DOWN_S] + [(now, rp)]
+            if any(max(x[1][k] for x in seen) - min(x[1][k] for x in seen) > SET_DOWN_STILL_DEG for k in (0, 1)):
+                seen = seen[-1:]
+                continue
+            if now - seen[0][0] >= SET_DOWN_S - 0.5:
+                self.note(wait="retrack", robot=name)
+                self.say("%s 放下了（%.0f 秒没动）：重新开始跟踪，它会先调平、再转向星。手离开它" % (name, SET_DOWN_S))
+                return
+        raise StepFailed("等了 %.0f 分钟，%s 还没有放稳（加速度计的读数一直在变，或不可能）。放稳以后再运行同一条命令" % (
+            self.args.place_wait, name))
+
+    def track_once(self, name, start):
         r = self.robots[name]
         if start:
             self.say("%s：开始找星流程（会调平、盲转，再进闭环跟踪）" % name)
@@ -351,6 +485,8 @@ class Night(object):
                     first_alt = abs(o[1])
                 t_closed = time.time() if state == "ST_SLEW_CLOSE" else None
             if time.time() - t0 > 5 and self.process("ST", name) == "STOP":
+                if "accelerometer" in (s.get("fault") or ""):
+                    raise Lifted(name, s.get("fault"))
                 raise StepFailed("%s 的找星流程自己停了：%s" % (name, s.get("fault") or "看状态机的事件日志"))
             fresh = 0 <= s.get("offset_age_s", -1) < 2 and t_closed and time.time() - t_closed > 2
             if fresh:
@@ -373,12 +509,18 @@ class Night(object):
 
     # -------------------------------------------------------------- 5 align
     def alignment(self):
-        """(up/down mm, sideways mm, measurement) or None."""
+        """(up/down mm, sideways mm, measurement) or None: no answer, or both LEDs not found. 2026-12-18: the server
+        then answers angles 0, 0, -1, -1 mm and a distance of -1 (image::compute_alignment_error, getDistance), which
+        counted as "aligned within 5 mm" when it came between two real measurements."""
         c = self.setup["Navis"]["%sCoarseMet" % self.deputy]["settings"]
         r = self.ask_json("CM", "getAlignmentError %s, %s, %s, %s" % (c["beta"], c["gamma"], json.dumps({"x": c["x0"][0], "y": c["x0"][1]}),
                                                                      json.dumps({"x": c["alpha_c"][0], "y": c["alpha_c"][1]})))
         try:
-            return float(r["dlt_p"]["x"]), float(r["dlt_p"]["y"]), (r["alpha_1"], r["alpha_2"])
+            a1, a2, dp = r["alpha_1"], r["alpha_2"], (float(r["dlt_p"]["x"]), float(r["dlt_p"]["y"]))
+            lost = dp == (-1.0, -1.0) and all(float(a[k]) == 0.0 for a in (a1, a2) for k in ("x", "y"))
+            if lost or ("d_mm" in r and float(r["d_mm"]) <= 0):
+                return None
+            return dp[0], dp[1], (a1, a2)
         except (KeyError, TypeError, ValueError):
             return None
 
@@ -389,13 +531,15 @@ class Night(object):
         time.sleep(1.5)
         b = self.alignment()
         if a is None or b is None:
-            return False, "粗测量相机不回话"
+            return False, "粗测量相机不回话，或没有同时看到两颗灯"
         if a[2] == b[2]:
             return False, "灯的位置不更新"
         ok = max(abs(b[0]), abs(b[1])) < ALIGN_USABLE_MM
         return ok, "上下 %+.1f mm，左右 %+.1f mm" % b[:2]
 
-    def align_do(self):
+    def metrology_camera(self):
+        """The coarse metrology camera on Navis connected and taking one frame per file: only then is the LED flash
+        measured right (9 Dec)."""
         state = self.ask_json("CM", "status").get("camstate", "")
         if not state:
             raise StepFailed("粗测量相机服务器不回话")
@@ -412,17 +556,136 @@ class Night(object):
             reply = self.ask("CM", "start 1,0", SLOW_MS) or ""
             if "Starting" not in reply:
                 raise StepFailed("粗测量相机没有开拍：%s" % reply)
-        before = self.ask_json("CM", "getLEDs")
-        self.ask("CM", "enableLEDs 1")
 
-        def new():
-            d = self.ask_json("CM", "getLEDs")
-            return d if d and d != before and min(d.values()) > 0 else None
-        if not self.wait(new, 12):
-            raise StepFailed("粗测量相机没有同时看到 %s 的两颗灯：灯要朝着 Navis、都在画面里，中间没有东西挡着" % self.deputy)
+    def read_leds(self, leds):
+        """One look at the deputy's LEDs, added to leds (a Leds). Returns the distance in mm they give, or None."""
+        d = self.ask_json("CM", "getLEDs")
+        try:
+            pair = tuple(float(d[k]) for k in ("LED1_x", "LED1_y", "LED2_x", "LED2_y"))
+        except (KeyError, TypeError, ValueError):
+            return None
+        r = self.ask_json("CM", "getDistance")
+        try:
+            mm = float(r["d_mm"]) if r.get("valid") else None
+        except (KeyError, TypeError, ValueError):
+            mm = None
+        leds.add(time.time(), pair, min(pair) > 0 and mm is not None and LEDS_MM[0] <= mm <= LEDS_MM[1])
+        return mm
+
+    def robot_state(self, name):
+        """How a robot is while the deputy is being put in place:
+        tracking  closed loop on the star (ROBOT_TRACK, SLEW_CLOSE or CENTROIDING)
+        turning   ROBOT_TRACK, levelling or slewing: on its way to the closed loop
+        lifted    stopped tracking by itself because its accelerometer readings made no sense: lifted or tipped
+        fault     stopped by itself for another reason (RC.status "fault" says which)
+        stopped   not tracking, no fault: somebody stopped it
+        silent    its robot controller does not answer, or has lost its motor board for the moment"""
+        s = self.robots[name].rc_status()
+        if not s:
+            return "silent", {}
+        if s.get("link", "ok") != "ok":
+            return "silent", s
+        st = s.get("st_status") or 0
+        if s.get("gss_state") == "ROBOT_TRACK" and st >= 1:
+            return ("tracking" if st >= 3 else "turning"), s
+        fault = s.get("fault") or ""
+        if "accelerometer" in fault:
+            return "lifted", s
+        return ("fault" if fault else "stopped"), s
+
+    def place(self):
+        """Waits until the coarse metrology camera on Navis sees both LEDs of the deputy and the deputy stands still:
+        people put it there by hand, near its place in the 3-D view (the dashed square). The one step that is not
+        automatic (Shan, 2026-12-18). Meanwhile both robots go on tracking, and moving the deputy does not end the run:
+        a robot lifted or tipped stops tracking by itself and is levelled and turned to the star again once the LEDs
+        have stood still for SET_DOWN_S (Navis first: its turn moves the camera). A robot stopped by somebody (no
+        fault) ends the run: whoever stopped it wanted it to stop. Returns when both track and the LEDs have stood
+        still for LEDS_STEADY_S."""
+        t0 = time.time()
+        limit = 60.0 * self.args.place_wait
+        leds, off, told, t_said, t_note, mm = Leds(t0), {}, set(), t0, 0.0, None
+        self.say("等人把 %s 摆到 Navis 的粗测量相机能看到它两颗灯的地方（三维视图里虚线框那里），灯朝着 Navis，放稳。"
+                 "两台一直在跟踪；摆好了程序自己接着做。最多等 %.0f 分钟" % (self.deputy, self.args.place_wait))
+        while True:
+            now = time.time()
+            got = self.read_leds(leds)
+            mm = got if got is not None else mm
+            states = {}
+            for name in self.robots:
+                st, s = self.robot_state(name)
+                states[name] = st
+                if st in ("tracking", "turning", "silent"):
+                    off.pop(name, None)
+                    continue
+                since = off.setdefault(name, now)
+                if now - since < 3.0:
+                    continue            # a moment between two states
+                if st == "stopped":
+                    raise StepFailed("%s 不跟踪了，也没有报错：是有人让它停的（Stop 按钮、stop_STprocess 或 RC.stop）。"
+                                     "停它的人想让它停，所以这里不自己重新开始。要接着做，重新运行同一条命令" % name)
+                if st == "fault":
+                    raise StepFailed("%s 自己停了：%s" % (name, s.get("fault")))
+                if name not in told:
+                    told.add(name)
+                    self.say("%s 被抬起或倾斜了，自己停了跟踪（%s）。放好以后，两颗灯稳定 %.0f 秒，就重新调平、转向星" % (
+                        name, s.get("fault"), SET_DOWN_S))
+            lifted = [n for n in self.robots if states[n] == "lifted" and n in off and now - off[n] >= 3.0]
+            if lifted and leds.steady(now, SET_DOWN_S):
+                name = "Navis" if "Navis" in lifted else lifted[0]
+                self.note(wait="retrack", robot=name)
+                self.say("%s 放好了（两颗灯 %.0f 秒没动）：重新开始跟踪，它会先调平、再转向星。手离开它" % (name, SET_DOWN_S))
+                self.look(name)
+                self.track_one(name, start=True)
+                told.discard(name)
+                off.pop(name, None)
+                leds = Leds()           # Navis's turn moves the camera: look again
+                self.note(wait="place", robot=None)
+                continue
+            if not lifted and all(v == "tracking" for v in states.values()) and leds.steady(now, LEDS_STEADY_S):
+                self.say("Navis 的粗测量相机看到 %s 的两颗灯了，放稳了（距离 %s）。摆放这一步好了" % (
+                    self.deputy, "%.2f m" % (mm / 1000.0) if mm else "?"))
+                self.note(wait=None, place=None)
+                return
+            if now - t_note > 1.0:
+                t_note = now
+                self.note(wait="place", robot=None, place={
+                    "since": t0, "limit_min": self.args.place_wait, "leds_seen": leds.seen(now),
+                    "still": leds.steady(now, LEDS_STEADY_S), "d_mm": mm if leds.seen(now) else None,
+                    "lifted": [n for n in self.robots if states[n] == "lifted"],
+                    "not_tracking": [n for n in self.robots if states[n] != "tracking"]})
+            if now - t_said > 20.0:
+                t_said = now
+                if leds.seen(now):
+                    where = "看到两颗灯了（距离 %s），%s" % ("%.2f m" % (mm / 1000.0) if mm else "?",
+                                                    "等它站稳" if not leds.steady(now, LEDS_STEADY_S) else "等跟踪")
+                else:
+                    where = "粗测量相机还没有同时看到两颗灯"
+                self.say("还在等 %s 摆好（已经 %.0f 分钟）：%s；%s" % (self.deputy, (now - t0) / 60.0, where, "，".join(
+                    "%s %s" % (n, {"tracking": "跟踪", "turning": "在转向星", "lifted": "等放好后重新跟踪",
+                                   "silent": "不回话", "stopped": "停了", "fault": "停了"}[states[n]]) for n in self.robots)))
+            if now - t0 > limit:
+                raise StepFailed("等了 %.0f 分钟，Navis 的粗测量相机还是没有稳定地看到 %s 的两颗灯。两台还在跟踪。把它摆到虚线框那里、"
+                                 "灯朝着 Navis，再运行同一条命令（--place-wait 可以等得更久）" % (self.args.place_wait, self.deputy))
+            time.sleep(0.3)
+
+    def align_do(self):
+        self.metrology_camera()
+        self.ask("CM", "enableLEDs 1")
+        if self.process("CM", self.deputy) != "STOP":
+            a = self.alignment()
+            time.sleep(1.5)
+            b = self.alignment()
+            if a is None or b is None or a[2] == b[2]:
+                # 2026-12-18: on, but nothing new from the LEDs: the deputy is not where the camera sees it. The
+                # alignment holds it still meanwhile; stopped here (the deputy goes on tracking) so that it does not
+                # start pushing while people are still putting it in place
+                self.say("光瞳对准开着，但看不到 %s 的灯：先停下对准（它继续跟踪），等它摆好" % self.deputy)
+                self.fsm("stop_CMalign %s" % self.deputy)
         if self.process("CM", self.deputy) == "STOP":
+            self.place()
             self.say("开始光瞳对准（%s 会左右、上下慢慢挪，每秒最多 3 mm；之后一直开着）" % self.deputy)
             self.fsm_start("start_CMalign %s" % self.deputy)
+        self.note(wait="align")  # for the 3D view: in place, now the pupil alignment
         t0, good, history, last_said, seen = time.time(), 0, [], 0.0, None
         while True:
             time.sleep(1.0)
@@ -500,11 +763,15 @@ class Night(object):
                 if not r.get("ok"):
                     raise StepFailed("搜索没有开始：%s" % r.get("message", "不回话"))
                 self.say("螺旋搜索，%d 圈（%d 个点）：%s 一小步一小步地转" % (n, (2 * n + 1) ** 2, self.deputy))
-            said, t_said = "", 0.0
+            said, t_said, t_heard = "", 0.0, time.time()
             while True:
                 time.sleep(1.0)
                 s = self.ask_json("FS", "status")
                 state = s.get("state", "")
+                if s:
+                    t_heard = time.time()
+                elif time.time() - t_heard > SEARCH_SILENT_S:
+                    raise StepFailed("搜索程序 %.0f 秒不回话（Navis 上的 fi_search.py）" % SEARCH_SILENT_S)
                 if state != said or time.time() - t_said > 15:
                     said, t_said = state, time.time()
                     if s:
@@ -512,10 +779,14 @@ class Night(object):
                 if state == "HOLDING":
                     self.say("找到了，并挪到了目标像素。星敏感器上的参考像素现在是 %s" % (s.get("result") or {}).get("ref_pix"))
                     return
+                # 2026-12-18: a state is only the end while the search thread no longer runs. Just after FS.start the
+                # new search still says IDLE (the piezos are being centred first), and FOUND lasts only until the
+                # hold begins: both used to end the step as if the search had stopped
+                if not s or s.get("running"):
+                    continue
                 if state == "NOT_FOUND":
                     break
-                if state in ("FAILED", "STOPPED", "IDLE", "FOUND"):
-                    raise StepFailed("搜索结束了：%s %s" % (state, s.get("note", "")))
+                raise StepFailed("搜索结束了：%s %s" % (state, s.get("note", "")))
         raise StepFailed("%d 圈都没找到。先在收光镜头前放一张白纸，看 %s 的光有没有照进来" % (rings[-1], self.deputy))
 
     # -------------------------------------------------------------- 8 lock
@@ -682,6 +953,7 @@ def cmd_run(night, args):
         print("这是预览，什么都没动。加 --go 才会做（机器人会动，要有人在旁边，能马上断电机电源）。\n")
     for step in STEPS[first:last + 1]:
         try:
+            night.note(step=step, wait=None, robot=None, place=None)
             ok, text = getattr(night, step + "_done")()
             if ok:
                 night.say("[%s] 已经好了：%s" % (CHINESE[step], text))
@@ -698,13 +970,16 @@ def cmd_run(night, args):
             night.say("[%s] 好了：%s" % (CHINESE[step], text))
         except StepFailed as error:
             night.say("[%s] 停在这一步：%s" % (CHINESE[step], error))
+            night.note(failed=str(error), wait=None)
             on = [n for n, r in night.robots.items() if (r.rc_status() or {}).get("gss_state") == "ROBOT_TRACK"]
             if args.go and on:
                 night.say("%s 还在跟踪。处理好以后重新运行同一条命令；要全部停下，运行 star_to_fibre.py stop" % "、".join(on))
             return 1
         except KeyboardInterrupt:
             night.say("被打断。机器人不会因此停下；要停下，运行 star_to_fibre.py stop")
+            night.note(failed="被中断了（Ctrl+C）", wait=None)
             return 130
+    night.note(step=STEPS[last], wait=None, done=True)
     if args.go and last >= STEPS.index("search"):
         night.calibration_report(90)
     return 0
@@ -794,6 +1069,9 @@ def main(argv=None):
     p.add_argument("--exposure", type=float, default=20.0, help="FI camera, ms")
     p.add_argument("--gain", type=float, default=24.0, help="FI camera")
     p.add_argument("--science-exposure", type=float, default=0.0, help="science camera while looking for the fibre, ms (0: fi_search.toml)")
+    p.add_argument("--place-wait", type=float, default=PLACE_WAIT_MIN,
+                   help="minutes to wait for the deputy to be put where Navis's coarse metrology camera sees its LEDs")
+    p.add_argument("--progress", help="write the step and what the run waits for into this JSON file (for the 3-D view)")
     p = sub.add_parser("watch", help="read-only: one line every few seconds")
     p.add_argument("--every", type=float, default=5.0)
     p.add_argument("--seconds", type=float, default=0.0, help="stop after this long (0: until interrupted)")
@@ -804,7 +1082,8 @@ def main(argv=None):
     p.add_argument("--discard", action="store_true", help="throw the new pixel away")
     p.add_argument("--undo", action="store_true", help="back to the default before the last one saved")
     args = parser.parse_args(argv)
-    for name, value in (("target", None), ("name", None), ("exposure", 20.0), ("gain", 24.0), ("rings", "4,8,13")):
+    for name, value in (("target", None), ("name", None), ("exposure", 20.0), ("gain", 24.0), ("rings", "4,8,13"),
+                        ("place_wait", PLACE_WAIT_MIN), ("progress", None), ("max_turn", 45.0)):
         if not hasattr(args, name):
             setattr(args, name, value)
     night = Night(load_setup(), args)
