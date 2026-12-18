@@ -138,6 +138,9 @@ class FibreScan(object):
         "lock_rms_px": 4.0,      # ... and their distance from the target, otherwise the place is done again
         "lock_wait_s": 60.0,
         "tries": 3,
+        # 2026-12-18: a place next to the light measured while the lock was much worse than usual is taken again
+        # before the fit (more than this and more than twice the median of the scan)
+        "redo_rms_px": 1.5,
         "snr_min": 7.0,
         "onoff": 4,              # comparisons at the end
         "onoff_away_px": 10.0,
@@ -259,6 +262,9 @@ class FibreScan(object):
                 if math.hypot(peak["x"] - centre[0], peak["y"] - centre[1]) > ring - c["step_px"] + 1e-6 and k < len(todo):
                     continue        # not measured all around yet: the next ring
                 break
+            if peak is not None and self._redo_doubtful(places, images, rms, peak):
+                light = find_light(images)
+                peak = fit_peak(places, light["flux"]) if light["snr"] >= c["snr_min"] else None
             self.table = [(n + 1, round(p[0], 2), round(p[1], 2), round(q, 2), round(float(f), 2)) for p, q, f in zip(places, rms, light["flux"])]
             self.io.log("fibre: pass %d, %d places: strongest patch of light %.1f times the noise%s" % (n + 1, len(places), light["snr"],
                         "" if peak is None else ", best place (%.1f, %.1f), width %.1f px" % (peak["x"], peak["y"], peak["fwhm"])))
@@ -279,6 +285,25 @@ class FibreScan(object):
                 continue
             centre = (peak["x"], peak["y"])     # it is at the edge: look around there too
         self._verify(start, peak, light, len(places))
+
+    def _redo_doubtful(self, places, images, rms, peak):
+        """
+        A place next to the light whose picture was taken while the lock was much worse than usual (the star moving
+        about, so most of its light missed the fibre) gives too little light and pulls the fit off the fibre: in the
+        simulation two such places put the target 1.2 px off, with 43 % of the light. They are taken again once, and
+        the better of the two pictures is kept. 2026-12-18.
+        """
+        c = self.c
+        limit = max(c["redo_rms_px"], 2.0 * float(np.median(rms)))
+        redo = [i for i, (p, r) in enumerate(zip(places, rms))
+                if r > limit and math.hypot(p[0] - peak["x"], p[1] - peak["y"]) < 2.0 * c["step_px"]]
+        for i in redo:
+            x, y = places[i]
+            self._set("SCANNING", "again at (%.1f, %.1f): the lock was %.1f px rms there" % (x, y, rms[i]))
+            img, r = self._picture_at(x, y)
+            if r < rms[i]:
+                images[i], rms[i] = img, r
+        return len(redo)
 
     def _verify(self, start, peak, light, n_places):
         """On the best place and next to it, a few times: does the light follow?"""

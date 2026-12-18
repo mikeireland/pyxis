@@ -18,8 +18,9 @@ N_IMAGES = 10
 
 
 class World(object):
-    def __init__(self, seed, light=400.0, reach=5.0, lost=False, outside=False):
+    def __init__(self, seed, light=400.0, reach=5.0, lost=False, outside=False, poor=0.0):
         r = self.rng = np.random.default_rng(seed)
+        self.poor, self.poor_now = poor, False     # part of the pictures taken while the lock lets the star wander
         self.t, self.start = 0.0, (633.0, 632.0)
         a, d = r.uniform(0, 2 * np.pi), r.uniform(0, reach)
         self.fibre = (633 + d * np.cos(a), 632 + d * np.sin(a)) if not outside else (660.0, 632.0)
@@ -47,7 +48,7 @@ class World(object):
     def lock(self):
         if self.lost[0] < self.t < self.lost[1]:
             return {"found": 0.0, "rms_px": 0.0}
-        return {"found": 1.0, "rms_px": 0.7}
+        return {"found": 1.0, "rms_px": 3.0 if self.poor_now else 0.7}
 
     def picture(self):
         self.t += 1.2
@@ -56,7 +57,8 @@ class World(object):
         for y, x in self.flicker:
             img[y, x] += 4000 * (r.random() < 0.15)
         img[:, 85] = 39136
-        away = np.array(self.at) - self.fibre + r.normal(0, 0.5, (N_IMAGES, 2))
+        self.poor_now = self.poor > 0 and r.random() < self.poor     # 3 px rms: under lock_rms_px, so the scan takes it
+        away = np.array(self.at) - self.fibre + r.normal(0, 3.0 if self.poor_now else 0.5, (N_IMAGES, 2))
         part = np.exp(-(away ** 2).sum(1) / 1.35 ** 2).mean()
         x0, y0 = self.place
         for row in SPECTRUM_ROWS:
@@ -64,9 +66,9 @@ class World(object):
         return img
 
 
-def one(**k):
+def one(cfg=None, **k):
     w = World(**k)
-    s = FibreScan(w)
+    s = FibreScan(w, cfg)
     s.run()
     return w, s
 
@@ -87,6 +89,18 @@ if __name__ == "__main__":
             light, len(err), runs, np.median(err) if err else np.nan, max(err) if err else np.nan, np.median(secs) if secs else 0), flush=True)
         assert wrong == 0
         assert light < 300 or len(err) == runs
+    # one picture in eight taken while the lock lets the star wander 3 px rms (seen in the simulation of 18 December):
+    # those next to the light are taken again (redo_rms_px); without that the target can end up 1 px and more off
+    for name, cfg in (("taken again", None), ("not taken again", {"redo_rms_px": 1e9})):
+        err = []
+        for k in range(runs):
+            w, s = one(cfg, seed=200 + k, light=300, poor=0.125)
+            if s.state == "IN_FIBRE":
+                err.append(np.hypot(s.result["target"][0] - w.fibre[0], s.result["target"][1] - w.fibre[1]))
+        print("poor lock in 1 of 8 pictures, %s: found %d of %d, error median %.2f px, largest %.2f, %d more than 0.8 px" % (
+            name, len(err), runs, np.median(err), max(err), sum(e > 0.8 for e in err)), flush=True)
+        if cfg is None:
+            assert len(err) == runs and max(err) < 0.8, err
     # no light at all, or the fibre far away: never "found", and the target is put back
     for k in range(runs):
         w, s = one(seed=100 + k, light=0)
