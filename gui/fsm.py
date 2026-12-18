@@ -29,6 +29,7 @@ from classes.client_socket import ClientSocket
 from classes.robot_states import RC_GSS_STATES, RC_ST_STATES, state_name
 from classes import battery as battery_mod # Local fix 2026-12-08: deputy battery monitoring
 from classes import motor_current as motor_mod # Local fix 2026-12-08: motor-rail current monitoring
+from classes import zbus # aggressive-optimisation branch 2026-12-18: all status requests at once
 
 #Load config file
 if len(sys.argv) > 1:
@@ -140,6 +141,10 @@ class FSM:
         self.socket = self.context.socket(zmq.REP)
         self.socket.bind(f"tcp://*:{port}")
         self.logdir = "FSMcommand_log"
+        # aggressive-optimisation branch 2026-12-18: the status of every server is asked at the same time, through
+        # one I/O thread with sockets of its own (classes/zbus.py); see _poll_statuses
+        self.status_bus = None
+        self.status_futs = {}
         #Set the command dictionary for the FSM, using all methods of the FSM class
         #that do not start with '_'
         self.command_dict = {}
@@ -1159,127 +1164,144 @@ class FSM:
         self._run()
                
 
+    def _serve_command(self, timeout_ms=0):
+        """Answer the command waiting on the FSM socket, if there is one (waiting up to timeout_ms for it).
+        aggressive-optimisation branch 2026-12-18: this was the start of every pass of _run, so a command waited for
+        a whole pass (the sleeps in it alone are about 0.1 s, and the status polls were up to seconds); now the
+        sleeps of the pass are spent waiting for commands (_pause), and a command is answered within milliseconds."""
+        if timeout_ms > 0 and not self.socket.poll(timeout_ms, zmq.POLLIN):
+            return False
+        # Check for incoming commands to the FSM server socket, i.e. commands from the GUI.
+        # We use zmq.NOBLOCK to avoid blocking the loop if no command is received.
+        request_received = False
+        reply_attempted = False
+        try:
+            message = self.socket.recv_string(flags=zmq.NOBLOCK)
+            request_received = True
+            self._log_event(self.status_logs["Event"],"info","Cmd-Rec",f"Received command: {message}")
+
+            # Handle empty message as a connection ping
+            if not message.strip():
+                reply_attempted = True
+                self.socket.send_string("CONNECT_FSM")
+                return True
+
+            command, *args = message.split()
+            if command in self.command_dict:
+                response = self.command_dict[command](*args)
+                reply_attempted = True
+                self.socket.send_string(str(response))
+            else:
+                reply_attempted = True
+                self.socket.send_string(f"Unknown command: {command}")
+        except zmq.Again:
+            return False
+        except zmq.ZMQError as error:
+            error_message = f"ZeroMQ error {error.errno}: {error}"
+            print(error_message)
+            self._log_event(self.status_logs["Event"], "error", "Cmd-ZMQ-Err", error_message)
+            if request_received and not reply_attempted:
+                try:
+                    self.socket.send_string("Error processing command")
+                except zmq.ZMQError as reply_error:
+                    reply_error_message = f"ZeroMQ error sending reply {reply_error.errno}: {reply_error}"
+                    print(reply_error_message)
+                    self._log_event(self.status_logs["Event"], "error", "Cmd-Reply-ZMQ-Err", reply_error_message)
+        except Exception as error:
+            error_message = f"Error processing command: {error}"
+            print(error_message)
+            self._log_event(self.status_logs["Event"], "error", "Cmd-Err", error_message)
+            if request_received and not reply_attempted:
+                try:
+                    self.socket.send_string("Error processing command")
+                except zmq.ZMQError as reply_error:
+                    reply_error_message = f"ZeroMQ error sending reply {reply_error.errno}: {reply_error}"
+                    print(reply_error_message)
+                    self._log_event(self.status_logs["Event"], "error", "Cmd-Reply-ZMQ-Err", reply_error_message)
+        return True
+
+    def _pause(self, seconds):
+        """Instead of time.sleep in _run: the same wait, answering commands meanwhile."""
+        end = time.time() + seconds
+        while self.keepgoing:
+            left = end - time.time()
+            if left <= 0:
+                return
+            self._serve_command(max(1, int(left * 1000)))
+
+    STATUS_TIMEOUT_S = 1.0  # aggressive-optimisation branch: a status request not answered in this time counts as an error
+    DEAD_POLL_S = 2.0       # a client marked dead is asked again this often (in parallel, so it costs nobody anything)
+
+    def _poll_statuses(self, now, check_interval, error_threshold):
+        """aggressive-optimisation branch 2026-12-18: send the status request of every client that is due, without
+        waiting, and take in the replies that have arrived (each in this thread, as before: _process_status and the
+        logs are unchanged). A client that does not answer STATUS_TIMEOUT_S twice in a row is marked dead, and asked
+        again every DEAD_POLL_S (ST_RETRY_S while its robot rides a gap); its command socket is marked not connected,
+        as the old status poll did, and connected again as soon as it answers."""
+        if self.status_bus is None:
+            self.status_bus = zbus.Bus(name="fsm-status")
+        for client_name, client in self.clients.items():
+            pending = self.status_futs.get(client_name)
+            if pending is not None:
+                if not pending[1].done():
+                    continue
+                del self.status_futs[client_name]
+                self._take_status(client_name, client, pending[0], pending[1].result(), error_threshold)
+            if client.isalive:
+                interval = check_interval
+            else:
+                interval = self.ST_RETRY_S if self.st_gap_since.get(client.robot) is not None else self.DEAD_POLL_S
+            if now - getattr(client, "last_status_sent", 0.0) > interval:
+                client.last_status_sent = now
+                status_cmd = "DA.reqpower" if client.prefix == "DA" else client.prefix + ".status"
+                self.status_futs[client_name] = (now, self.status_bus.submit("%s:%s" % (client.IP, client.port), status_cmd, self.STATUS_TIMEOUT_S))
+
+    def _take_status(self, client_name, client, t_sent, response, error_threshold):
+        if response is None:
+            client.nerrors += 1
+            client.socket.connected = False     # as the old poll: the next command waits until it answers again
+            if client.isalive:
+                self._log_event(self.status_logs["Event"], "error", "Proc-Err", f"Server {client_name} is not responding with status, error count: {client.nerrors}")
+                if client.nerrors > error_threshold:
+                    client.isalive = False
+                    self._log_event(self.status_logs["Event"], "error", "Proc-Err", f"Server {client_name} is not responding with status, marking as dead after {client.nerrors} errors.")
+            return
+        client.last_check_time = t_sent         # a status asked for after this time has been taken in
+        client.nerrors = 0
+        if not client.isalive:
+            client.isalive = True
+            self._log_event(self.status_logs["Event"], "info", "Proc-Info", f"Server {client_name} is responding again, marking as alive.")
+        if not client.socket.connected:
+            client.socket.send_command("", rcvtimeo=300)    # it answers: get its command socket back now
+            if client.socket.connected:
+                client.socket.client.RCVTIMEO = client.socket.TIMEOUT
+        try:
+            client.status = json.loads(response)
+            self._log_client_status(client_name, client.status)
+            self._process_status(client_name, client.status)
+        except Exception as e:
+            self._log_event(self.status_logs["Event"], "error", "Proc-Err",
+                            f"Error checking server {client_name}: {e}, response: {response!r}")
+
     def _run(self):
         """Run the FSM server, listening for commands, and checking on clients
-        one at a time """
+        (all at once since the aggressive-optimisation branch, see _poll_statuses)"""
         self.keepgoing = True
         check_interval = 0.5  # Check status every 0.5 seconds
-        error_threshold = 1  # Number of errors before marking a client as dead
-        # Local fix 2026-12-07: a client marked dead used to stay dead until someone sent
-        # "reconnect" (a server busy for a couple of seconds, e.g. connecting a camera, was
-        # enough). Now dead clients are probed again every dead_retry_interval seconds with a
-        # short timeout, and at most one per loop pass, so servers that are really off (e.g. a
-        # deputy that is powered down) only delay the loop by dead_probe_timeout_ms at a time.
-        dead_retry_interval = 15  # seconds between probes of a dead client
-        dead_probe_timeout_ms = 300
+        error_threshold = 1  # errors in a row allowed before marking a client as dead (two in a row: dead)
+        # Local fix 2026-12-07 (dead clients probed again) is now part of _poll_statuses: a dead client is asked again
+        # every DEAD_POLL_S, in parallel with everything else, so it delays nothing (aggressive-optimisation branch).
         while self.keepgoing:
             now = time.time()
             # Record the start time, as we want to run this at 2 Hz maximum.
             # loop_start = time.time()
             
-            # Check for incoming commands to the FSM server socket, i.e. commands from the GUI.
-            # We use zmq.NOBLOCK to avoid blocking the loop if no command is received.
-            request_received = False
-            reply_attempted = False
-            try:
-                message = self.socket.recv_string(flags=zmq.NOBLOCK)
-                request_received = True
-                self._log_event(self.status_logs["Event"],"info","Cmd-Rec",f"Received command: {message}")
+            self._serve_command(0)    # see _serve_command and _pause (aggressive-optimisation branch)
 
-                # Handle empty message as a connection ping
-                if not message.strip():
-                    reply_attempted = True
-                    self.socket.send_string("CONNECT_FSM")
-                    continue
-
-                command, *args = message.split()
-                if command in self.command_dict:
-                    response = self.command_dict[command](*args)
-                    reply_attempted = True
-                    self.socket.send_string(str(response))
-                else:
-                    reply_attempted = True
-                    self.socket.send_string(f"Unknown command: {command}")
-            except zmq.Again:
-                pass
-            except zmq.ZMQError as error:
-                error_message = f"ZeroMQ error {error.errno}: {error}"
-                print(error_message)
-                self._log_event(self.status_logs["Event"], "error", "Cmd-ZMQ-Err", error_message)
-                if request_received and not reply_attempted:
-                    try:
-                        self.socket.send_string("Error processing command")
-                    except zmq.ZMQError as reply_error:
-                        reply_error_message = f"ZeroMQ error sending reply {reply_error.errno}: {reply_error}"
-                        print(reply_error_message)
-                        self._log_event(self.status_logs["Event"], "error", "Cmd-Reply-ZMQ-Err", reply_error_message)
-            except Exception as error:
-                error_message = f"Error processing command: {error}"
-                print(error_message)
-                self._log_event(self.status_logs["Event"], "error", "Cmd-Err", error_message)
-                if request_received and not reply_attempted:
-                    try:
-                        self.socket.send_string("Error processing command")
-                    except zmq.ZMQError as reply_error:
-                        reply_error_message = f"ZeroMQ error sending reply {reply_error.errno}: {reply_error}"
-                        print(reply_error_message)
-                        self._log_event(self.status_logs["Event"], "error", "Cmd-Reply-ZMQ-Err", reply_error_message)
-            
-            #Now check the status of one client at a time
-            dead_probe_done = False # at most one probe of a dead client per loop pass
-            for client_name, client in self.clients.items():
-                if now - client.last_check_time > check_interval:
-                    client.last_check_time = now  # Update the last check time
-                    if client.isalive:
-                        if client.socket.connected:
-                            try:
-                                #Check if the client is alive by sending a status command.
-                                #We expect a json structure as a response.
-                                #The client_socket will handle the connection and disconnection.
-                                # Local fix 2026-12-08: deputy aux servers are asked DA.reqpower (same
-                                # power JSON): Dextra's aux server (older build) has no DA.status and
-                                # answers {"error":"_Map_base::at"}, so its battery was never read.
-                                status_cmd = "DA.reqpower" if client.prefix == "DA" else client.prefix + ".status"
-                                response = client.socket.send_command(status_cmd)
-                                if not client.socket.connected:
-                                    raise ConnectionError(f"Status request failed: {response}")
-                                client.status = json.loads(response)
-                                self._log_client_status(client_name, client.status)
-                                self._process_status(client_name, client.status)
-                            except Exception as e:
-                                self._log_event(
-                                    self.status_logs["Event"], "error", "Proc-Err",
-                                    f"Error checking server {client_name}: {e}, "
-                                    f"response type: {type(response).__name__}, response: {response!r}")
-                        elif client.nerrors < error_threshold:
-                            # By convention, sending an empty command will try to reconnect. Automatically 
-                            # reconecting like this is part of the "lazy pirate" pattern.
-                            response = client.socket.send_command("")
-                            if client.socket.connected:
-                                client.isalive = True
-                                client.nerrors = 0
-                            else:
-                                client.nerrors += 1
-                                self._log_event(self.status_logs["Event"], "error", "Proc-Err", f"Server {client_name} is not responding with status, error count: {client.nerrors}")
-                        else:
-                            client.isalive = False
-                            self._log_event(self.status_logs["Event"], "error", "Proc-Err", f"Server {client_name} is not responding with status, marking as dead after {client.nerrors} errors.")
-                    elif not dead_probe_done and now - getattr(client, "last_dead_probe", 0) > (
-                            self.ST_RETRY_S if self.st_gap_since.get(client.robot) is not None else dead_retry_interval): # 2026-12-17
-                        # Probe a dead client again (local fix 2026-12-07, see above).
-                        dead_probe_done = True
-                        client.last_dead_probe = now
-                        response = client.socket.send_command("", rcvtimeo=dead_probe_timeout_ms)
-                        if client.socket.connected:
-                            client.socket.client.RCVTIMEO = client.socket.TIMEOUT # the probe set the short timeout on the new socket
-                            client.isalive = True
-                            client.nerrors = 0
-                            self._log_event(self.status_logs["Event"], "info", "Proc-Info", f"Server {client_name} is responding again, marking as alive.")
-                    else:
-                        # Here we could implement something to automatically try to restart the client.
-                        """Jon has implemented this in the systemctl. !!!TODO """
-                        # self.reboot(client)
-                        pass
+            # aggressive-optimisation branch 2026-12-18: the status of all clients at once (_poll_statuses). Until then
+            # they were asked one after the other with a 1 s timeout each, and this loop, with the commands from the
+            # GUI and the autopilot, waited for all of them: a server that did not answer held everything up.
+            self._poll_statuses(now, check_interval, error_threshold)
             # Local fix 2026-12-08: let battery readings of a deputy that stopped answering expire
             # (level UNKNOWN, logged once). New readings arrive through _process_status.
             if now - self.last_battery_update > 5.0:
@@ -1289,7 +1311,7 @@ class FSM:
                 for motor_robot in self.motor: # Local fix 2026-12-08
                     self._process_motor_current(motor_robot, None)
             # # Wait until the next clock tick.
-            time.sleep(0.01)  # Sleep for a short time to avoid busy waiting
+            self._pause(0.01)  # Sleep for a short time to avoid busy waiting
             # time.sleep(max(0, 0.5 - (time.time() - loop_start)))  # Adjust sleep time to maintain a 10Hz loop
 
             # Local fix 2026-12-09: the goto_range moves (see goto_range). Never let them stop the loop.
@@ -1363,7 +1385,7 @@ class FSM:
                         else:
                             print(f"{CoarseMet} pupil alignment process is running, state is {CMstate}.")
                     
-                    time.sleep(0.01)  # Sleep to avoid busy waiting
+                    self._pause(0.01)  # Sleep to avoid busy waiting
 
                 elif CMstate != CoarseMetState.STOP:
                     # If the DextraCoarseMet is not connected, we try to connect to it.
@@ -1374,7 +1396,7 @@ class FSM:
                         self._halt_deputy(CoarseMet)
                     self.reconnect(CoarseMet)
                     setattr(self, state_attr, CoarseMetState.RESET)
-                    time.sleep(0.01)  # Sleep to avoid busy waiting
+                    self._pause(0.01)  # Sleep to avoid busy waiting
                 else:
                     pass  # If the state is STOP, we do nothing
             """ Star Tracker State Transitions """
@@ -1395,7 +1417,7 @@ class FSM:
                     if not self.clients[RC_name].socket.connected or not self.clients[ST_camera].socket.connected or not self.clients[PS_name].socket.connected:
                         # 2026-12-17: not at once if the robot is turning by itself, see _st_gap
                         if ST_state in ST_MOVING_STATES and self._st_gap(robot, (RC_name, ST_camera, PS_name), time.time()):
-                            time.sleep(0.05)
+                            self._pause(0.05)
                             continue
                         self.star_tracker_states[robot] = StarTrackerState.SOFT_RESET
                         self._log_fsm_status(logfile_path, robot,"ST", self.star_tracker_states[robot], "FSM-Server Disconnection")
@@ -1415,7 +1437,7 @@ class FSM:
                                             f"{state_name(RC_ST_STATES, rc_status.get('st_status', 0))}) although nobody asked this state machine to stop. "
                                             "Process set to STOP; start it again to go on.")
                             self.clients[PS_name].socket.send_command(f"PS.set_ps_st 0, {json.dumps('IDLE: the robot is no longer tracking')}")
-                            time.sleep(0.05)
+                            self._pause(0.05)
                             continue
                         if ST_state != StarTrackerState.CENTROIDING and not self._st_keep_plate_solver(robot, time.time()):
                             self.star_tracker_states[robot] = ST_state = StarTrackerState.SOFT_RESET
@@ -1497,7 +1519,7 @@ class FSM:
                             self.reconnect(PS_name)
 
                         self.reconnect(ST_camera) # Reconnect ST camera server
-                        time.sleep(0.01)  # Sleep to avoid busy waiting (copied from CM logic)
+                        self._pause(0.01)  # Sleep to avoid busy waiting (copied from CM logic)
 
                         # Transition to READY_TO_SLEW if all servers connected 
                         if self.clients[RC_name].socket.connected and self.clients[ST_camera].socket.connected and self.clients[PS_name].socket.connected:
@@ -1514,7 +1536,7 @@ class FSM:
                 else: # STOP or IDLE state
                     self.st_gains_sent[robot] = False # Local fix 2026-12-09
 
-                time.sleep(0.05)
+                self._pause(0.05)
             
 #Initialise the FSM with the port from the config
 fsm = FSM(pyxis_config['IP']['FSM_port'])
