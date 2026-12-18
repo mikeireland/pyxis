@@ -1,5 +1,7 @@
 // Pointing at a star: its card, the checks from the state program, and the one button that makes the robots move
 // (plan 10). The button only asks view_command.py to start tools/night/star_to_fibre.py; it sends no motion command.
+// 2026-12-18: that is the whole chain, from the star to its light in the fibre. Its one step done by hand, putting the
+// deputy where Navis's camera sees its LEDs, is asked for in the run bar while the run waits for it.
 //
 // The buttons are made once and never replaced (only shown, hidden or relabelled): a click must not be lost because
 // the card was redrawn between mouse down and mouse up (the review of 2026-12-18). The text above them is redrawn only
@@ -8,9 +10,16 @@
 import { fmtMin } from './astro.js';
 import { T, tr } from './i18n.js';
 
-const STEPS_EN = ['Ready', 'Target', 'Star images', 'Turning', 'Tracking'];
-const STEPS_ZH = ['就绪', '设目标', '解星图', '转向', '跟踪'];
+const STEPS_EN = ['Ready', 'Target', 'Star images', 'Turning', 'Tracking', 'Deputy in place', 'Alignment', 'Search', 'Fine lock',
+  'Fibre'];
+const STEPS_ZH = ['就绪', '设目标', '解星图', '转向', '跟踪', '摆放', '光瞳对准', '搜索', '细锁', '进光纤'];
 const steps = () => T(STEPS_EN, STEPS_ZH);
+const ALL_DONE = STEPS_EN.length;
+// star_to_fibre.py's steps (its progress file) -> the steps above; 'track' and 'align' are told apart below
+const FROM_TOOL = { robots: 0, target: 1, stars: 2, track: 3, align: 5, camera: 7, search: 7, lock: 8, fibre: 9 };
+
+function mmss(s) { s = Math.max(0, Math.round(s)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 
 function button(act, cls, text) {
   const b = document.createElement('button');
@@ -84,7 +93,8 @@ export class Picker {
   }
 
   progress(f) {
-    // from what the robots report, not from the program's printout
+    // up to Tracking from what the robots report; after that (2026-12-18) from the step star_to_fibre.py is at, as
+    // its progress file says: the robots cannot tell whether it waits for the deputy or aligns it
     const tg = f.target, s = this.cmd && this.cmd.star;
     const act = f.order.filter(n => f.robots[n].status === 'active');
     let k = 0;
@@ -93,23 +103,76 @@ export class Picker {
     if (k >= 2 && act.some(n => (f.robots[n].st_status ?? 0) >= 1)) k = 3;
     if (k >= 3 && act.some(n => f.robots[n].st_status === 2)) k = 4;
     if (k >= 2 && act.every(n => f.robots[n].loop_status === 4 && f.robots[n].st_status === 3)) k = 5;
-    return k;
+    const p = this.cmd && this.cmd.progress;
+    if (!p || !p.step || FROM_TOOL[p.step] === undefined) return k;
+    if (p.done) return ALL_DONE;
+    if (p.step === 'track') return Math.max(3, Math.min(k, 4));
+    if (p.step === 'align') return p.wait === 'align' ? 6 : 5;
+    return Math.max(FROM_TOOL[p.step], Math.min(k, 2));
+  }
+
+  waiting(f) {
+    // what the run asks people to do now, or ''
+    const p = this.cmd && this.cmd.running && this.cmd.progress;
+    if (!p || p.done || p.failed) return '';
+    const dep = p.deputy || (f && f.deputy) || 'Sinistra';
+    if (p.wait === 'set_down') {
+      const r = p.robot || dep;
+      return T(r + ' stopped tracking when it was lifted or tipped. Set it down: once it has stood still for 10 s, it turns to the star again by itself.',
+               r + ' 被抬起或倾斜，自己停了跟踪。把它放下：站稳 10 秒后，会自己重新转向星。');
+    }
+    if (p.wait === 'retrack') {
+      const r = p.robot || dep;
+      return T(r + ' is set down: it levels and turns to the star again. Hands off it.', r + ' 放好了：正在重新调平、转向星。手离开它。');
+    }
+    if (p.wait !== 'place') return '';
+    const pl = p.place || {};
+    const waited = pl.since ? (Date.now() / 1000 - pl.since) : 0;
+    let t = T('Move ' + dep + ' into its box (the dashed square) so that Navis\'s camera sees both its LEDs, then let go. ' +
+              'Tracking goes on; the run goes on by itself.',
+              '请把 ' + dep + ' 挪到虚线框里，让 Navis 的相机看到它的两颗灯，然后放手。跟踪不会停，程序会自己接着做。');
+    if (pl.leds_seen) t += T(' Both LEDs seen' + (pl.d_mm ? ' (' + (pl.d_mm / 1000).toFixed(2) + ' m)' : '') + ': hold still.',
+                             '两颗灯都看到了' + (pl.d_mm ? '（' + (pl.d_mm / 1000).toFixed(2) + ' 米）' : '') + '：别动。');
+    const lifted = pl.lifted || [];
+    if (lifted.length) t += T(' ' + lifted.join(' and ') + ' stopped tracking when it was lifted: it tracks again by itself once it stands ' +
+                              'where the LEDs are seen.',
+                              lifted.join('、') + ' 被抬起时自己停了跟踪：放到能看到灯的地方站稳后，会自己重新跟踪。');
+    if (pl.since) t += T(' Waiting ' + mmss(waited) + ' (at most ' + (pl.limit_min || 30) + ' min).',
+                         '已等 ' + mmss(waited) + '（最多 ' + (pl.limit_min || 30) + ' 分钟）。');
+    return t;
+  }
+
+  runPart(f, run) {
+    // the steps of the run, what it asks for now, and why it stopped
+    const k = this.progress(f);
+    let h = '<div class="run"><div class="steps">' + steps().map((x, i) => '<span class="' + (i < k ? 'done' : (i === k && run ? 'now' : '')) + '">' + x + '</span>').join('') + '</div>';
+    const ask = run ? this.waiting(f) : '';
+    if (ask) h += '<div class="ask">' + esc(ask) + '</div>';
+    // why it stopped: star_to_fibre.py's own words (Chinese), else the command program's (a Stop, the emergency stop)
+    const why = this.cmd && this.cmd.progress && this.cmd.progress.failed, ended = this.cmd && this.cmd.why;
+    if (!run && this.cmd.exit) h += '<div style="color:var(--alarm)">' + T('Stopped at "', '停在“') + steps()[Math.max(0, Math.min(ALL_DONE - 1, k))] +
+      T('". ', '”。') + (why ? T('star_to_fibre.py says (in Chinese): ', '原因：') + esc(why)
+        : ended ? esc(tr(ended)) : T('Ask Claude for the reason.', '原因问 Claude。')) + '</div>';
+    return h + '</div>';
   }
 
   show(b, on, how = '') { const d = on ? how : 'none'; if (b.style.display !== d) b.style.display = d; }
 
   renderBar(f) {
     const run = !!(this.cmd && this.cmd.running) || this.starting || this.stopping;
-    let t = '';
+    let t = '', ask = '';
     if (run) {
       const k = f ? this.progress(f) : 0;
       const cmd = this.cmd || {};
       const name = (cmd.running && cmd.star && cmd.star.name) || (this.star && this.star.name) || T('a star', '一颗星');
       t = this.stopping ? T('Stopping…', '正在停…')
         : (cmd.preparing || !cmd.running) ? T('Preparing to track ', '准备跟踪 ') + name + T(': ', '：') + tr(cmd.preparing || 'starting')
-        : T('Tracking run for ', '跟踪 ') + name + T(': ', '：') + (k >= 5 ? T('tracking', '跟踪中') : steps()[Math.max(0, Math.min(4, k))]);
+        : T('Star to fibre, ', '从星到光纤：') + name + T(': ', '：') + (k >= ALL_DONE ? T('light in the fibre', '星光进光纤了')
+          : steps()[Math.max(0, Math.min(ALL_DONE - 1, k))]);
+      if (!this.stopping && cmd.running && !cmd.preparing) ask = this.waiting(f);
     }
-    if (t !== this.lastBar) { this.barText.textContent = t; this.lastBar = t; }
+    if (ask) t += T(' — ', ' —— ') + ask;
+    if (t !== this.lastBar) { this.barText.textContent = t; this.lastBar = t; this.bar.classList.toggle('ask', !!ask); }
     const sl = T('Stop tracking', '停止跟踪');
     if (this.barStop.textContent !== sl) this.barStop.textContent = sl;
     this.show(this.bar, run, 'flex');
@@ -128,6 +191,10 @@ export class Picker {
     let canTrack = false;
     if (!c) h += '<div>' + T('Checking…', '检查中…') + '</div>';
     else {
+      const mine = this.cmd && this.cmd.star && Math.abs(this.cmd.star.ra - s.ra) < 1e-6 && Math.abs(this.cmd.star.dec - s.dec) < 1e-6;
+      const showRun = run || (mine && this.cmd.exit !== null);
+      // 2026-12-18: a run's ten steps first, above the checks, so that they are seen without scrolling the card
+      if (showRun) h += this.runPart(f, run);
       h += '<div>' + T('Altitude ', '高度 ') + c.alt_deg.toFixed(1) + T('°, azimuth ', '°，方位 ') + c.az_deg.toFixed(1) + '°</div>';
       if (c.state === 'unreachable') h += '<div style="color:var(--alarm)">' + T('Out of reach: ', '够不着：') + tr(c.why) + '</div>';
       else {
@@ -139,13 +206,8 @@ export class Picker {
         h += '<div style="margin-top:6px">';
         for (const k of c.checks) h += '<div class="check ' + (k.ok ? 'ok' : (k.blocking ? 'no' : 'warn')) + '">' + tr(k.text) + '</div>';
         h += '</div>';
-        const mine = this.cmd && this.cmd.star && Math.abs(this.cmd.star.ra - s.ra) < 1e-6 && Math.abs(this.cmd.star.dec - s.dec) < 1e-6;
-        if (run || (mine && this.cmd.exit !== null)) {
-          const k = this.progress(f);
-          h += '<div class="steps">' + steps().map((x, i) => '<span class="' + (i < k ? 'done' : (i === k && run ? 'now' : '')) + '">' + x + '</span>').join('') + '</div>';
-          if (!run && this.cmd.exit) h += '<div style="color:var(--alarm)">' + T('Stopped at "', '停在“') + steps()[Math.max(0, Math.min(4, k))] +
-            T('". Ask Claude for the reason.', '”。原因问 Claude。') + '</div>';
-        } else if (c.allowed) {
+        // after a run has ended, Track again goes on from where it stopped (star_to_fibre.py skips what is done)
+        if (!run && c.allowed) {
           if (c.switch) h += '<div style="color:var(--warn);margin-top:6px">' + tr(c.confirm) + '</div>';
           canTrack = true;
         }
@@ -157,7 +219,7 @@ export class Picker {
     this.show(this.bStop, run || this.stopping);
     const busy = this.starting || this.stopping;
     if (this.bTrack.disabled !== busy) this.bTrack.disabled = busy;
-    const label = this.starting ? T('Starting…', '正在启动…') : T('Track this star', '跟踪这颗星');
+    const label = this.starting ? T('Starting…', '正在启动…') : T('Track this star into the fibre', '跟踪这颗星，导入光纤');
     if (this.bTrack.textContent !== label) this.bTrack.textContent = label;
     const ls = T('Stop (normal stop, not the emergency stop)', '停（普通停止，不是急停）'), lc = T('Close', '关闭');
     if (this.bStop.textContent !== ls) this.bStop.textContent = ls;

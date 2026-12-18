@@ -779,6 +779,72 @@ star to its light in the fibre, the spiral search and the fibre camera as small 
 
 Tested offline only (simulated robots; a replay of the logs of 9 December), **not on the real robots**.
 
+## 7p. From the chosen star to the fibre by itself; the deputy put in place by hand (18 December)
+
+Review of all the code for one goal (Shan): a star picked in the Robot View, and from there to its light in the fibre by
+itself. The one step done by hand is putting the deputy near the place where Navis's coarse metrology camera sees its LEDs,
+and moving it must not end the run. What stood in the way, and what changed:
+
+**`tools/night/star_to_fibre.py`**
+- The LED step gave 12 s for both LEDs to be in view, then failed. Now `run` waits, both robots tracking, until the camera has
+  seen both LEDs at a possible distance (0.4 to 4 m) standing still (3 px) for 3 s; then the pupil alignment starts. At most 30
+  minutes (`--place-wait`). An alignment left on while the LEDs are not seen is stopped first (the deputy goes on tracking), so
+  that it does not push the deputy while people carry it.
+- Moving the deputy does not end the run:
+  - with the GUI's X, Y, Z buttons it goes on tracking (GUI below);
+  - lifted or tipped, its robot controller stops tracking by itself (accelerometer readings that cannot be true, 7m). Once its
+    LEDs have stood still for 10 s, the run solves a star image (refusing more than `--max-turn`), levels it, turns it to the
+    star again and goes on. Lifted earlier, while it still turns to the star (the LEDs cannot tell then), the same once its
+    roll and pitch have stood still (within 1°) for 10 s; at most 5 times;
+  - stopped by somebody (Stop, `stop_STprocess`, `RC.stop`: no fault), it is left standing and the run ends, saying so: whoever
+    stopped it wanted it to stop. Another fault ends the run too.
+- Lost LEDs counted as "aligned": without both LEDs the server answers angles 0, 0 and -1, -1 mm, which is within 5 mm. Now ignored.
+- Spiral search: just after `FS.start` the new search still says IDLE (the piezos are being centred), and FOUND lasts only until
+  the hold begins; either could end the step as failed. A state now ends it only when the search no longer runs. The search
+  server silent for 60 s fails the step.
+- `--progress FILE`: the step and what the run waits for, as JSON, for the Robot View.
+
+**Robot View (`tools/view3d`)**
+- "Track this star into the fibre" runs the whole chain (`star_to_fibre.py run --go`, no `--to track` any more). The card shows
+  ten steps (... Tracking, Deputy in place, Alignment, Search, Fine lock, Fibre) at its top; the bar at the bottom asks, in
+  English or 中文, to move the deputy into its box (the dashed square), says when both LEDs are seen, and when a robot that was
+  lifted is turned to the star again (hands off). Why a run stopped shows on the card, and Track can be pressed again: the
+  run goes on from where it stopped.
+- The check "the deputy would be N° off the camera axis after Navis turns" no longer refuses Track: the run waits for it.
+- `dry_run.py`: Sinistra starts out of the camera's view; Enter in its console stands for people lifting it, carrying it into
+  its box and setting it down a little turned (`--placed`: it starts in view).
+- Still switched off for the real robots: `allow_tracking = false` in `view3d_config.toml`.
+
+**GUI (`gui/classes/RobotControlWidget.py`)**: the X, Y and Z jog buttons and keys sent `RC.translate`, which ends tracking.
+While the robot tracks a star (ROBOT_TRACK, ST_SLEW_CLOSE) they send `RC.track` with the velocity instead: it moves and goes on
+tracking (robotThread.cpp `track()` adds the translation to the closed loop); letting go sends zero velocity. While it tracks,
+roll, pitch, yaw and goniometer are refused with a message, and every jog while it levels or slews to the star (`RC.track`
+would cut a blind slew short). A robot that does not track: as before.
+
+**Simulation (`tools/view3d/sim/world.py`)**: a robot can be lifted (`RC.lift`: the controller's own stop, with its fault
+text); the coarse metrology camera finds the LEDs only while the deputy is in its view, otherwise it answers as the real
+server does; about 1.7 px per mm.
+
+Tested offline only (the real state machine, plate solvers and search server; simulated robots, cameras and sky), **not on
+the real robots**:
+- `sim/test_chain.py manual` (new): the run waits at the LED step with both robots tracking; Sinistra moved 18 cm with the Y
+  button and tracked all the time; lifted (it stopped itself), set down 6° turned: tracked again by itself; then alignment,
+  search, lock and fibre (81 % of the light, 0.4 px from the fibre). Then Sinistra stopped by somebody while the run waits:
+  the run ends and says why, Sinistra stands, Navis tracks on.
+- `sim/test_chain.py early` (new): Sinistra lifted while it turns to the star: the run waits, turns it to the star again 10 s
+  after it was set down, and goes on through the pupil alignment.
+- `sim/test_jog.py` (new, 14 checks): the GUI's jog buttons against the simulated robot controller.
+- `tests/test_command.py`: from the card to the light in the fibre in about 5 minutes; the bar and the card ask for
+  Sinistra, both robots track while it waits; then Stop and the emergency stop as before.
+- `tests/test_lang.py` parts 1 and 2: the same chain in Chinese (Enter in `dry_run.py`'s console carries Sinistra in);
+  every text on the page is known to `i18n.js`.
+- Also passed: `tests/test_stop_switch.py`, `test_card_clicks.py`, `test_page.py`, `test_checks.py`, `test_i18n_table.py`,
+  `test_model.py`, `test_model_edges.py`, `test_geometry.py`, `test_links.py`; `sim/test_chain.py chain operator elevation
+  far calibration faults`. The first check of `calibration` (the new pixel reported within 90 s of the hold) failed once
+  while two other simulations ran on the same 4 cores, and passed run alone: the median is over up to 120 s.
+- All of it on Linux (in the cloud). Not run, Windows only: `tests/test_command_edges.py` parts D to G,
+  `tests/test_launcher.py`, and the last part of `tests/test_lang.py` (it needs the replay of 9 December).
+
 ## 8. Still open / not verified
 
 - The closed loop ran on Navis and Sinistra on 9 December with proportional gains only. The PI loop of 7j has
@@ -790,6 +856,9 @@ Tested offline only (simulated robots; a replay of the logs of 9 December), **no
   are only reported, not acted on (see 7c). The pin-17 switch is not verified.
 - The deputies need `git pull`, a rebuild, and restarted servers before they get any of this.
 - CENTROIDING (fine-star-tracker centroid tracking) is still not reachable from the FSM.
+- Putting the deputy in place by hand (7p) has not been tried with the real robots. Whether a deputy that is lifted level
+  stops tracking by itself is not known: if it does not, it tracks on in the air and, set down, the closed loop brings it
+  back to the star. The GUI on the control PC must be started again to have the new jog buttons.
 
 ## Checklist for the next motion / on-sky test
 

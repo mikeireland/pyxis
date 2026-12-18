@@ -1,13 +1,15 @@
 """English / 中文 (2026-12-18): the page switched to Chinese, everywhere a text can show.
 
-    python tests/test_lang.py         (about 7 minutes; screenshots go to tests/out/lang_*.png)
+    python tests/test_lang.py         (about 10 minutes; screenshots go to tests/out/lang_*.png)
 
   1. the switch: the button changes the page, the choice is kept by the state program (saved.json beside the config;
      the test uses a copy of the config in a temporary folder, so the real choice is not touched), a new page opens in
      it, the dry run's console follows it, and switching back gives the English page again
   2. the simulated Pyxis through the whole chain in Chinese (dry_run.py, as the desktop icon starts it): the card of
-     the test star and of 20 other stars, Track from the card, then alignment, spiral search, fine lock and fibre with
-     star_to_fibre.py; the four views; a camera picture
+     the test star and of 20 other stars; the four views; a camera picture; Track from the card, which runs the whole
+     chain (2026-12-18): tracking, the wait for Sinistra to be put in its box (asked for in Chinese; Enter in the dry
+     run's console carries it in, lifted and set down turned, and it tracks again by itself), alignment, spiral
+     search, fine lock and fibre
   3. the night of 9 December replayed in Chinese, 21:00 to 21:56 at 40 times the speed
 
 All along, every text on the page and every text drawn in the two plots and on the camera picture is collected, and
@@ -197,7 +199,7 @@ def part_switch(sport, tmp, dr_log):
         ok("dry run ready" in f.read(), "dry_run.py started (it was started in English, before the switch)")
 
 
-def part_dry_run(e, sweep):
+def part_dry_run(e, sweep, dr):
     print("== 2. the simulated Pyxis, the whole chain, in Chinese", flush=True)
     sport = e["state_port"]
     with Page("http://127.0.0.1:%d/" % sport, lang=None) as p:
@@ -229,41 +231,42 @@ def part_dry_run(e, sweep):
         sweep.take(p)
         p.shot(os.path.join(OUT, "lang_zh_camera.png"))
         p.eval("document.getElementById('bigclose').click(); 1")
-        # Track from the card
+        # Track from the card: the whole chain (2026-12-18). Sinistra starts out of the view of the camera on Navis; when
+        # the run asks for it, Enter in the dry run's console carries it into its box, as people would
         p.wait_for("(b => b && getComputedStyle(b).display !== 'none' && !b.disabled)(document.querySelector('#card button[data-act=track]'))", timeout=20)
         time.sleep(0.8)
         p.eval("document.querySelector('#card button[data-act=track]').click(); 1")
+        stages, shots, asked, carried, cmd = set(), {}, "", False, {}
         t0 = time.time()
-        while time.time() - t0 < 150:
-            sweep.take(p)
-            st = p.eval("document.getElementById('stage').textContent")
-            cmd = p.eval("JSON.stringify(window.PYXIS.picker.cmd)") or ""
-            if st == "跟踪中" and '"running":false' in cmd and time.time() - t0 > 10:
-                break
-            time.sleep(1)
-        ok(p.eval("document.getElementById('stage').textContent") == "跟踪中", "Track from the card in Chinese: tracking after %.0f s" % (time.time() - t0))
-        p.shot(os.path.join(OUT, "lang_zh_tracking.png"))
-        p.eval("window.PYXIS.picker.close(); 1")
-        # the rest of the chain
-        env = dict(os.environ, PYXIS_NIGHT_OVERRIDE=e["PYXIS_NIGHT_OVERRIDE"], PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
-        tool = os.path.join(fakes.CFG["pyxis_repo"], "tools", "night", "star_to_fibre.py")
-        ra, dec = e["star"]
-        log = open(os.path.join(OUT, "lang_star_to_fibre.txt"), "w", encoding="utf-8")
-        r = subprocess.Popen([sys.executable, "-u", tool, "run", "--target", "%.6f,%.6f" % (ra, dec), "--name", "Test star", "--go"],
-                             env=env, stdout=log, stderr=subprocess.STDOUT)
-        stages, shots = set(), {}
-        t0 = time.time()
-        while r.poll() is None and time.time() - t0 < 600:
+        while time.time() - t0 < 900:
             sweep.take(p)
             st = p.eval("document.getElementById('stage').textContent")
             stages.add(st)
             if st not in shots:
                 shots[st] = 1
                 p.shot(os.path.join(OUT, "lang_zh_stage_%d.png" % len(shots)))
+            cmd = json.loads(p.eval("JSON.stringify(window.PYXIS.picker.cmd || {})") or "{}")
+            wait = (cmd.get("progress") or {}).get("wait")
+            if wait == "place" and not carried:
+                time.sleep(2)
+                sweep.take(p)
+                asked = p.eval("document.getElementById('runbar').innerText") or ""
+                p.shot(os.path.join(OUT, "lang_zh_place.png"))
+                dr.stdin.write("\n")
+                dr.stdin.flush()
+                carried = True
+            if wait == "retrack" and "retrack" not in shots:
+                shots["retrack"] = 1
+                p.shot(os.path.join(OUT, "lang_zh_retrack.png"))
+            if not cmd.get("running") and cmd.get("exit") is not None and time.time() - t0 > 10:
+                break
             time.sleep(1)
-        log.close()
-        ok(r.returncode == 0, "the rest of the chain ran to the end (%s, %.0f s): stages seen %s" % (r.returncode, time.time() - t0, sorted(stages)))
-        ok("光进光纤" in stages, "the last stage shows as 光进光纤")
+        ok(carried and "虚线框" in asked, "the run asked, in Chinese, to move Sinistra into its box: %s" % asked[:90])
+        ok(cmd.get("exit") == 0 and (cmd.get("progress") or {}).get("done"), "Track from the card in Chinese: the whole chain ran to the end "
+           "(%s, %.0f s): stages seen %s" % (cmd.get("exit"), time.time() - t0, sorted(stages)))
+        ok("跟踪中" in stages and "光进光纤" in stages, "the top line went from 跟踪中 to 光进光纤")
+        p.shot(os.path.join(OUT, "lang_zh_card_fibre.png"))
+        p.eval("window.PYXIS.picker.close(); 1")
         time.sleep(2)
         sweep.take(p)
         p.shot(os.path.join(OUT, "lang_zh_fibre.png"))
@@ -316,13 +319,13 @@ def main():
     dr_log = os.path.join(OUT, "lang_dry_run.txt")
     out = open(dr_log, "w", encoding="utf-8")
     dr = subprocess.Popen([sys.executable, "-u", os.path.join(VIEW, "dry_run.py"), "--no-window"], cwd=VIEW, env=env,
-                          stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+                          stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.PIPE, text=True, encoding="utf-8")
     allowed = ALLOWED | star_words()
     try:
         e = wait_file(os.path.join(VIEW, "logs", "dry_run_env.json"), dr.pid, 90)
         part_switch(e["state_port"], tmp, dr_log)
         s1 = Sweep(allowed)
-        part_dry_run(e, s1)
+        part_dry_run(e, s1, dr)
         s1.report("dry run")
     finally:
         subprocess.run(["taskkill", "/PID", str(dr.pid), "/T", "/F"], capture_output=True)

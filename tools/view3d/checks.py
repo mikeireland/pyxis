@@ -193,7 +193,9 @@ def card(frame, site, cfg, star, now, command_busy=None):
                 break
     add(not over, "Every robot stays within its tilt limit all the way" if not over else "; ".join(over))
 
-    # after Navis turns, the deputy's LEDs must stay in the coarse metrology camera's view
+    # after Navis turns, the deputy's LEDs should be in the coarse metrology camera's view. 2026-12-18: no longer
+    # blocking (Shan: the deputy is put in place by hand, the rest is automatic): star_to_fibre.py tracks, then waits,
+    # the robots tracking, until people have put the deputy where the camera sees both its LEDs
     nav = next((t for t in d["turns"] if t["name"] == "Navis"), None)
     for n in deputies:
         r = frame["robots"][n]
@@ -206,7 +208,8 @@ def card(frame, site, cfg, star, now, command_busy=None):
         off = abs(wrap180(bearing - cm_axis))
         lim_off = float(lim.get("lights_max_off_axis_deg", 10.0))
         add(off <= lim_off, "%s stays %.0f° from the camera axis after Navis turns" % (n, off) if off <= lim_off else
-            "%s would be %.0f° off the camera axis after Navis turns (at most %.0f°): move it first" % (n, off, lim_off))
+            "%s would be %.0f° off the camera axis after Navis turns (at most %.0f°): the run will wait for you to move it into its box" % (
+                n, off, lim_off), blocking=False)
 
     if command_busy:
         add(False, "Another tracking command is running")

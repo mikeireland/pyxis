@@ -77,7 +77,7 @@ SAMPLES = [
     "Every robot stays within its tilt limit all the way",
     "Sinistra: place unknown, cannot tell whether its LEDs stay in view",
     "Sinistra stays 3° from the camera axis after Navis turns",
-    "Sinistra would be 14° off the camera axis after Navis turns (at most 10°): move it first",
+    "Sinistra would be 14° off the camera axis after Navis turns (at most 10°): the run will wait for you to move it into its box",
     "Another tracking command is running", "Track Test star.", "Track alf Eri.",
     "This stops tracking alf Eri. Alignment, search and injection start again from the beginning. Then track Test star.",
     # view_command.py, the page's own message list

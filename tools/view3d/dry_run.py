@@ -4,10 +4,13 @@ the panel's status file, and the view's three programs, in their own Chrome wind
 
     python dry_run.py          (the 'Robot View (dry run)' icon on the desktop)
 
-In the window: type "Test" in the star name box, pick "Test star", press "Track this star". The robots of the
-simulation turn and track it. Then press Enter in this console: the rest of the chain (alignment, spiral search, fine
-lock, fibre) runs with star_to_fibre.py against the same simulation, and the window shows it. The environment for
-star_to_fibre.py is also written to logs/dry_run_env.json.
+In the window: type "Test" in the star name box, pick "Test star", press "Track this star into the fibre". The whole
+chain runs (2026-12-18): the robots of the simulation turn and track it; then the run waits, as on the night, until
+Sinistra has been put where Navis's camera sees its LEDs (it starts out of view). Press Enter in this console for
+that: it stands for people lifting Sinistra, carrying it into its box and setting it down a little turned; it stops
+tracking when it is lifted and tracks again by itself. Then alignment, spiral search, fine lock and fibre follow, and
+the window shows them. With --placed, Sinistra starts in view and nothing waits. The environment for star_to_fibre.py
+is also written to logs/dry_run_env.json.
 
 Closing the window (or this console) ends everything. No real robot is asked anything: world.py refuses lab addresses, and the view's
 programs run with --fake (127.0.0.1 only).
@@ -20,7 +23,6 @@ import sys
 import tempfile
 import threading
 import time
-import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "tests"))
@@ -54,45 +56,34 @@ def child(name, args, env):
     return p
 
 
-STAR_TO_FIBRE = os.path.join(fakes.CFG["pyxis_repo"], "tools", "night", "star_to_fibre.py")
-
-
-def window_busy(cmd_port, sport, token):
-    """True if the window's own tracking run (view_command.py) is still going; None if it cannot be asked."""
-    req = urllib.request.Request("http://127.0.0.1:%d/status" % cmd_port, data=json.dumps({"token": token}).encode(),
-                                 headers={"Content-Type": "text/plain", "Origin": "http://127.0.0.1:%d" % sport}, method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=5) as r:
-            d = json.loads(r.read())
-        return bool(d.get("running") or d.get("preparing"))
-    except Exception:
-        return None
-
-
-def rest_of_chain(env, ra, dec, cmd_port, sport, token):
-    """Waits for Enter in the console, then runs the rest of the chain against the simulation."""
+def carry_in(W):
+    """Enter in the console: people lift Sinistra, carry it into its box (40 mm beside the line the camera on Navis
+    looks along) and set it down 4 degrees turned, 5 s later. It stops tracking by itself while it is in the air; the
+    run tracks it again once its LEDs have stood still for 10 s."""
     while True:
         try:
             input()
         except (EOFError, OSError):
             return
-        busy = window_busy(cmd_port, sport, token)
-        if busy:
-            say("The window's tracking run is still going. Wait until it says Tracking, then press Enter again.",
-                "窗口里的跟踪还没做完。等左上角变成“跟踪中”，再按一次回车。")
-            continue
-        say("\nRunning the rest of the chain (alignment, spiral search, fine lock, fibre); about 4 minutes ...\n",
-            "\n开始跑后半段：光瞳对准、螺旋搜索、细锁、找光纤，大约 4 分钟……\n")
-        r = subprocess.run([sys.executable, "-u", STAR_TO_FIBRE, "run", "--target", "%.6f,%.6f" % (ra, dec),
-                            "--name", "Test star", "--go"], env=env)
-        say("\nstar_to_fibre.py ended (%s). Press Enter to run it again, or close the window to end the dry run.\n" % r.returncode,
-            "\nstar_to_fibre.py 结束了（%s）。按回车可以再跑一遍；关掉三维窗口就结束 dry run。\n" % r.returncode)
+        W.rc["Sinistra"].lift(5.0, turn_deg=4.0)
+        W.cm.offset[1] += -40.0 - W.cm.sideways()[1]
+        say("Sinistra lifted, carried into its box, set down in 5 s. Press Enter again to carry it out of view.",
+            "Sinistra 被抬起、搬进框里，5 秒后放下。再按一次回车，把它搬出相机的视野。")
+        try:
+            input()
+        except (EOFError, OSError):
+            return
+        W.cm.offset[1] = -900.0
+        say("Sinistra carried out of the camera's view (without lifting it). Press Enter to carry it into its box again.",
+            "Sinistra 被挪出了相机的视野（没有抬起）。再按回车，把它搬回框里。")
 
 
 def main():
     no_window = "--no-window" in sys.argv
     say("starting the simulated Pyxis ...", "正在启动假的 Pyxis（模拟机器人）……")
     W = fakes.world()
+    if "--placed" not in sys.argv:
+        W.cm.offset[1] = -900.0         # Sinistra out of the view of the camera on Navis, as before it is put in place
     for p in W.proc.values():
         procs.put_in(JOB, p)
     P = fakes.FakePanel(W)
@@ -128,16 +119,20 @@ def main():
         except Exception:
             pass
         say("\nDRY RUN: simulated robots only. No real robot is asked anything.\n"
-            "1. In the window: type Test in the Star name box, pick 'Test star', press 'Track this star'.\n"
-            "2. Wait until the window says Tracking (about 30 s).\n"
-            "3. Then press Enter HERE to run the rest: alignment, spiral search, fine lock, fibre (about 4 minutes).\n"
+            "1. In the window: type Test in the Star name box, pick 'Test star', press 'Track this star into the fibre'.\n"
+            "2. The robots turn and track (about 30 s). Then the bar at the bottom asks you to move Sinistra into its box.\n"
+            "3. Press Enter HERE: that stands for lifting Sinistra, carrying it into its box and setting it down. It tracks\n"
+            "   again by itself, then alignment, spiral search, fine lock and fibre follow (about 5 minutes).\n"
             "Close the window to end everything. The button at the top right of the window switches English / 中文.\n",
             "\nDRY RUN：全是模拟的机器人，不会问任何真机器人。\n"
-            "1. 在三维窗口左上角的星名框里打 Test，选 'Test star'，点“跟踪这颗星”。\n"
-            "2. 等左上角变成“跟踪中”（大约 30 秒）。\n"
-            "3. 然后在这个黑色窗口里按回车，跑后半段：光瞳对准、螺旋搜索、细锁、找光纤（大约 4 分钟）。\n"
+            "1. 在三维窗口左上角的星名框里打 Test，选 'Test star'，点“跟踪这颗星，导入光纤”。\n"
+            "2. 两台转向、跟踪（大约 30 秒）。然后窗口下面的提示条会请你把 Sinistra 挪到虚线框里。\n"
+            "3. 在这个黑色窗口里按回车：代表把 Sinistra 抬起来、搬进框里、放下。它会自己重新跟踪，\n"
+            "   然后光瞳对准、螺旋搜索、细锁、找光纤依次自动完成（大约 5 分钟）。\n"
             "关掉三维窗口就全部结束。窗口右上角的按钮可以切换 English / 中文。\n")
-        threading.Thread(target=rest_of_chain, args=(W.env(), ra, dec, cmd_port, sport, token), daemon=True).start()
+    if sys.stdin is not None:
+        # Enter carries Sinistra in: typed in this console, or written by a test (tests/test_lang.py)
+        threading.Thread(target=carry_in, args=(W,), daemon=True).start()
     try:
         if no_window:
             while True:

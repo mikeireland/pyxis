@@ -59,8 +59,12 @@
   #card .check.no { color:#ffb3ad; }
   #card .go { margin-top:8px; width:100%; padding:7px; font-size:14px; font-weight:600; background:#1f6b3e; border-color:#3ddc84; }
   #card .stop { margin-top:6px; width:100%; }
-  #card .steps { display:flex; gap:4px; margin-top:6px; }
-  #card .steps span { flex:1; text-align:center; padding:3px 0; border-radius:3px; background:#1a2238; color:var(--faint); font-size:11px; }
+  #card .steps { display:flex; flex-wrap:wrap; gap:4px; margin-top:6px; }
+  #card .steps span { flex:1 0 17%; text-align:center; padding:3px 0; border-radius:3px; background:#1a2238; color:var(--faint); font-size:11px; }
+  #card .ask { margin-top:6px; color:var(--warn); font-weight:600; }
+  #card .run { margin-bottom:6px; }
+  #runbar.ask { border-color:var(--warn); }
+  #runbar.ask span { color:var(--warn); font-weight:600; }
   #card .steps span.done { background:#1f6b3e; color:#fff; } #card .steps span.now { background:#2e4b8a; color:#fff; }
   #estop { position:absolute; inset:0; border:10px solid var(--alarm); z-index:30; pointer-events:none; display:none; }
   #estop div { position:absolute; left:50%; top:46px; transform:translateX(-50%); background:var(--alarm); color:#fff; font-size:20px;

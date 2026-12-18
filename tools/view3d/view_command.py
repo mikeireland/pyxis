@@ -2,10 +2,14 @@
 actions, nothing else:
 
     POST /track   {"token", "ra", "dec", "name"}   start  tools/night/star_to_fibre.py run --target RA,DEC --name NAME
-                                                          --to track --go   (it levels, slews, checks, then tracks)
+                                                          --go --progress FILE   (the whole chain, 2026-12-18: it
+                                                   levels, slews and tracks; waits, tracking, until people have put
+                                                   the deputy where Navis's camera sees its LEDs; aligns, searches,
+                                                   locks, and finds the fibre)
     POST /stop    {"token"}                        end that program and run  star_to_fibre.py stop  (a normal stop,
                                                    not the emergency stop)
-    POST /status  {"token"}                        what it is doing; the last lines of its log
+    POST /status  {"token"}                        what it is doing; the last lines of its log; its progress file
+                                                   (which step, and what it waits for)
 
 It sends no robot command itself. Before starting, the state program's checks are made again (GET /api/check of
 view_state.py) and must all pass; allow_tracking in the config must be true (live; false by default: Shan switches it
@@ -43,6 +47,11 @@ import links  # noqa: E402
 import procs  # noqa: E402
 
 ESTOP_ACTIVE = ("stopping", "holding", "failed")
+
+
+def progress_path(log_path):
+    """The progress file star_to_fibre.py writes for a run (--progress), beside the run's log."""
+    return os.path.splitext(log_path)[0] + "_progress.json"
 
 
 class Command:
@@ -209,7 +218,9 @@ class Command:
                     if fresh1 else "the panel stopped running"
                 self.log("track %s not started: %s while it was being prepared" % (name, why))
                 return False, "Not started: %s while it was being prepared" % why
-            cmd = [self.python, "-u", self.tool, "run", "--target", "%.6f,%.6f" % (ra, dec), "--name", name, "--to", "track", "--go"]
+            # 2026-12-18: the whole chain, from the star to its light in the fibre (Shan): no "--to track" any more
+            cmd = [self.python, "-u", self.tool, "run", "--target", "%.6f,%.6f" % (ra, dec), "--name", name, "--go",
+                   "--progress", progress_path(path)]
             with open(path, "a", encoding="utf-8") as out:
                 out.write("== %s ==\n" % " ".join(cmd))
             star = {"ra": ra, "dec": dec, "name": name}
@@ -283,12 +294,18 @@ class Command:
         with self.lock:
             run = dict(self.run) if self.run else None
             prep = dict(self.preparing) if self.preparing else None
-        last = []
+        last, progress = [], None
         if run and run.get("log") and os.path.exists(run["log"]):
             with open(run["log"], encoding="utf-8", errors="replace") as f:
                 last = f.read().splitlines()[-6:]
+            try:
+                text, _ = links.read_shared(progress_path(run["log"]))
+                progress = json.loads(text) if text.strip() else None
+            except Exception:
+                progress = None         # not there yet, or being written: the next status has it
         return {"running": self.busy(), "preparing": prep and prep["phase"], "star": (prep or run or {}).get("star"),
                 "started": run and run["started"], "exit": run and run["exit"], "why": run and run["why"], "last": last,
+                "progress": progress,
                 "mode": "test" if self.fake else "live", "allow_tracking": self.fake or bool(self.cfg.get("allow_tracking", False))}
 
 

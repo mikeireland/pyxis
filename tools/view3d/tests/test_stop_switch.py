@@ -1,8 +1,9 @@
 """Stop while switching stars, pressed with the mouse in the page (the review of 2026-12-18), simulated robots only.
 
-    python tests/test_stop_switch.py        (about 3 minutes)
+    python tests/test_stop_switch.py        (about 12 minutes)
 
-Track star A from the command program; when it tracks, open star B (1.5 deg away) in the page and press its Track
+Track star A from the command program; when its run has ended (2026-12-18: the whole chain, light in the fibre, the
+robots go on tracking), open star B (1.5 deg away) in the page and press its Track
 button with the mouse. While the old star is being stopped (the command program is 'preparing'), press Stop with the
 mouse: once in the run bar at the bottom, once on the card. Each time:
   - the Stop button is not greyed out while the Track is on its way, and the press gets through
@@ -54,7 +55,7 @@ def main():
                 break
             time.sleep(1)
         t0 = time.time()
-        while tc.post(cport, "status", {}, origin, token)["running"] and time.time() - t0 < 150:
+        while tc.post(cport, "status", {}, origin, token)["running"] and time.time() - t0 < 600:
             time.sleep(0.5)
         return r, tc.post(cport, "status", {}, origin, token)["exit"]
 

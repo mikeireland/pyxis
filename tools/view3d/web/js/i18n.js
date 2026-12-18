@@ -107,6 +107,7 @@ const EXACT = {
   'star_to_fibre.py stop could not confirm every robot stands: look': 'star_to_fibre.py stop 没能确认每台都停住了：去看一下',
   'checking': '检查', 'stopping the old star': '停掉原来那颗星',
   'stopped from the window': '在窗口里按了停止', 'emergency stop pressed': '按了急停', 'the panel stopped running': '面板停了',
+  'ended by the emergency stop': '急停结束了它',
   // the baseline box
   'not a number': '不是数字', '0.5 to 2.5 m': '要在 0.5 到 2.5 米之间',
 };
@@ -168,8 +169,8 @@ const PAT = [
   [/^(\S+) would tilt (\d+)° \(at most (\d+)°\)$/, m => `${m[1]} 要倒 ${m[2]}°（最多 ${m[3]}°）`],
   [/^(\S+): place unknown, cannot tell whether its LEDs stay in view$/, m => `${m[1]}：位置不知道，看不出它的灯会不会留在画面里`],
   [/^(\S+) stays (\d+)° from the camera axis after Navis turns$/, m => `Navis 转过去以后，${m[1]} 离相机轴 ${m[2]}°`],
-  [/^(\S+) would be (\d+)° off the camera axis after Navis turns \(at most (\d+)°\): move it first$/,
-    m => `Navis 转过去以后，${m[1]} 会偏离相机轴 ${m[2]}°（最多 ${m[3]}°）：先挪它`],
+  [/^(\S+) would be (\d+)° off the camera axis after Navis turns \(at most (\d+)°\): the run will wait for you to move it into its box$/,
+    m => `Navis 转过去以后，${m[1]} 会偏离相机轴 ${m[2]}°（最多 ${m[3]}°）：程序会等你把它挪进框里`],
   [/^This stops tracking (.+?)\. Alignment, search and injection start again from the beginning\. Then track (.+)\.$/,
     m => `这会停止跟踪 ${tr(m[1])}。光瞳对准、搜索和注入都要从头再来。然后跟踪 ${tr(m[2])}。`],
   [/^Track (.+)\.$/, m => `跟踪 ${tr(m[1])}。`],

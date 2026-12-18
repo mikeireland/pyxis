@@ -89,8 +89,12 @@ def main():
     r = refused(card(frame(), ra, dec, "far"), "turns 50")
     ok(r[0], "a turn of 50 deg (at most 45)")
     ra, dec = star_at(72.0, 20.0)
-    r = refused(card(frame(), ra, dec, "LEDs"), "off the camera axis")
-    ok(r[0], "Sinistra's LEDs would leave Navis's camera after a 20 deg turn (%s)" % r[1][:1])
+    c = card(frame(), ra, dec, "LEDs")
+    # 2026-12-18: a reminder, no longer a refusal: star_to_fibre.py waits, tracking, until Sinistra has been put in place
+    ok(c["allowed"] and any("off the camera axis" in x["text"] and "wait for you to move it" in x["text"] and not x["blocking"]
+                            and not x["ok"] for x in c["checks"]),
+       "Sinistra's LEDs would leave Navis's camera after a 20 deg turn: a yellow reminder, Track allowed (%s)" % (
+           [x["text"] for x in c["checks"] if not x["ok"]][:2],))
     f = frame(); f["robots"]["Sinistra"]["position_from"] = "none"
     c = card(f, ra, dec, "LEDs")
     ok(not any("off the camera axis" in x["text"] for x in c["checks"]) and
