@@ -31,6 +31,7 @@ class RobotControlWidget(RawWidget):
 
         super(RobotControlWidget,self).__init__(config,IP,parent)
         self.level_mode = False
+        self.jog = "" # 2026-12-18: what the last jog press sent: "track" (RC.track), "translate", or "" (nothing)
         self.setFocusPolicy(Qt.StrongFocus)
         self.refresh_button.setText("Status") #Change the refresh button to status button
         self.refresh_button.clicked.disconnect()  # Remove previous connections
@@ -90,13 +91,11 @@ class RobotControlWidget(RawWidget):
         # not a ValueError inside the Qt slot (which used to abort the GUI).
         self.Robot_X_L_button = QPushButton("<<", self)
         self.Robot_X_L_button.pressed.connect(lambda: self.move_from_edit(0, self.Robot_X_edit, -1, "X Translation speed"))
-        self.Robot_X_L_button.released.connect(self.stop_button_func)
-        self.Robot_X_L_button.released.connect(self.level_button_func)
+        self.Robot_X_L_button.released.connect(self.jog_release)
         self.Robot_X_L_button.setFixedWidth(50)
         self.Robot_X_R_button = QPushButton(">>", self)
         self.Robot_X_R_button.pressed.connect(lambda: self.move_from_edit(0, self.Robot_X_edit, 1, "X Translation speed"))
-        self.Robot_X_R_button.released.connect(self.stop_button_func)
-        self.Robot_X_R_button.released.connect(self.level_button_func)
+        self.Robot_X_R_button.released.connect(self.jog_release)
         self.Robot_X_R_button.setFixedWidth(50)
         hbox.addStretch()
         hbox.addWidget(lbl)
@@ -124,13 +123,11 @@ class RobotControlWidget(RawWidget):
         self.Robot_Y_edit.setFixedWidth(120)
         self.Robot_Y_L_button = QPushButton("<<", self)
         self.Robot_Y_L_button.pressed.connect(lambda: self.move_from_edit(1, self.Robot_Y_edit, -1, "Y Translation speed"))
-        self.Robot_Y_L_button.released.connect(self.stop_button_func)
-        self.Robot_Y_L_button.released.connect(self.level_button_func)
+        self.Robot_Y_L_button.released.connect(self.jog_release)
         self.Robot_Y_L_button.setFixedWidth(50)
         self.Robot_Y_R_button = QPushButton(">>", self)
         self.Robot_Y_R_button.pressed.connect(lambda: self.move_from_edit(1, self.Robot_Y_edit, 1, "Y Translation speed"))
-        self.Robot_Y_R_button.released.connect(self.stop_button_func)
-        self.Robot_Y_R_button.released.connect(self.level_button_func)
+        self.Robot_Y_R_button.released.connect(self.jog_release)
         self.Robot_Y_R_button.setFixedWidth(50)
         hbox.addStretch()
         hbox.addWidget(lbl)
@@ -158,13 +155,11 @@ class RobotControlWidget(RawWidget):
         self.Robot_Z_edit.setFixedWidth(120)
         self.Robot_Z_L_button = QPushButton("<<", self)
         self.Robot_Z_L_button.pressed.connect(lambda: self.move_from_edit(2, self.Robot_Z_edit, -1, "Z Translation speed"))
-        self.Robot_Z_L_button.released.connect(self.stop_button_func)
-        self.Robot_Z_L_button.released.connect(self.level_button_func)
+        self.Robot_Z_L_button.released.connect(self.jog_release)
         self.Robot_Z_L_button.setFixedWidth(50)
         self.Robot_Z_R_button = QPushButton(">>", self)
         self.Robot_Z_R_button.pressed.connect(lambda: self.move_from_edit(2, self.Robot_Z_edit, 1, "Z Translation speed"))
-        self.Robot_Z_R_button.released.connect(self.stop_button_func)
-        self.Robot_Z_R_button.released.connect(self.level_button_func)
+        self.Robot_Z_R_button.released.connect(self.jog_release)
         self.Robot_Z_R_button.setFixedWidth(50)
         hbox.addStretch()
         hbox.addWidget(lbl)
@@ -193,13 +188,11 @@ class RobotControlWidget(RawWidget):
         self.Robot_roll_edit.setFixedWidth(120)
         self.Robot_roll_L_button = QPushButton("<<", self)
         self.Robot_roll_L_button.pressed.connect(lambda: self.move_from_edit(3, self.Robot_roll_edit, -1, "Roll speed"))
-        self.Robot_roll_L_button.released.connect(self.stop_button_func)
-        self.Robot_roll_L_button.released.connect(self.level_button_func)
+        self.Robot_roll_L_button.released.connect(self.jog_release)
         self.Robot_roll_L_button.setFixedWidth(50)
         self.Robot_roll_R_button = QPushButton(">>", self)
         self.Robot_roll_R_button.pressed.connect(lambda: self.move_from_edit(3, self.Robot_roll_edit, 1, "Roll speed"))
-        self.Robot_roll_R_button.released.connect(self.stop_button_func)
-        self.Robot_roll_R_button.released.connect(self.level_button_func)
+        self.Robot_roll_R_button.released.connect(self.jog_release)
         self.Robot_roll_R_button.setFixedWidth(50)
         hbox.addStretch()
         hbox.addWidget(lbl)
@@ -221,13 +214,11 @@ class RobotControlWidget(RawWidget):
         self.Robot_pitch_edit.setFixedWidth(120)
         self.Robot_pitch_L_button = QPushButton("<<", self)
         self.Robot_pitch_L_button.pressed.connect(lambda: self.move_from_edit(4, self.Robot_pitch_edit, -1, "Pitch speed"))
-        self.Robot_pitch_L_button.released.connect(self.stop_button_func)
-        self.Robot_pitch_L_button.released.connect(self.level_button_func)
+        self.Robot_pitch_L_button.released.connect(self.jog_release)
         self.Robot_pitch_L_button.setFixedWidth(50)
         self.Robot_pitch_R_button = QPushButton(">>", self)
         self.Robot_pitch_R_button.pressed.connect(lambda: self.move_from_edit(4, self.Robot_pitch_edit, 1, "Pitch speed"))
-        self.Robot_pitch_R_button.released.connect(self.stop_button_func)
-        self.Robot_pitch_R_button.released.connect(self.level_button_func)
+        self.Robot_pitch_R_button.released.connect(self.jog_release)
         self.Robot_pitch_R_button.setFixedWidth(50)
         hbox.addStretch()
         hbox.addWidget(lbl)
@@ -249,13 +240,11 @@ class RobotControlWidget(RawWidget):
         self.Robot_yaw_edit.setFixedWidth(120)
         self.Robot_yaw_L_button = QPushButton("<<", self)
         self.Robot_yaw_L_button.pressed.connect(lambda: self.move_from_edit(5, self.Robot_yaw_edit, -1, "Yaw speed"))
-        self.Robot_yaw_L_button.released.connect(self.stop_button_func)
-        self.Robot_yaw_L_button.released.connect(self.level_button_func)
+        self.Robot_yaw_L_button.released.connect(self.jog_release)
         self.Robot_yaw_L_button.setFixedWidth(50)
         self.Robot_yaw_R_button = QPushButton(">>", self)
         self.Robot_yaw_R_button.pressed.connect(lambda: self.move_from_edit(5, self.Robot_yaw_edit, 1, "Yaw speed"))
-        self.Robot_yaw_R_button.released.connect(self.stop_button_func)
-        self.Robot_yaw_R_button.released.connect(self.level_button_func)
+        self.Robot_yaw_R_button.released.connect(self.jog_release)
         self.Robot_yaw_R_button.setFixedWidth(50)
         hbox.addStretch()
         hbox.addWidget(lbl)
@@ -284,13 +273,11 @@ class RobotControlWidget(RawWidget):
         self.Robot_gon_edit.setFixedWidth(120)
         self.Robot_gon_L_button = QPushButton("<<", self)
         self.Robot_gon_L_button.pressed.connect(lambda: self.move_from_edit(6, self.Robot_gon_edit, -1, "Goniometer speed"))
-        self.Robot_gon_L_button.released.connect(self.stop_button_func)
-        self.Robot_gon_L_button.released.connect(self.level_button_func)
+        self.Robot_gon_L_button.released.connect(self.jog_release)
         self.Robot_gon_L_button.setFixedWidth(50)
         self.Robot_gon_R_button = QPushButton(">>", self)
         self.Robot_gon_R_button.pressed.connect(lambda: self.move_from_edit(6, self.Robot_gon_edit, 1, "Goniometer speed"))
-        self.Robot_gon_R_button.released.connect(self.stop_button_func)
-        self.Robot_gon_R_button.released.connect(self.level_button_func)
+        self.Robot_gon_R_button.released.connect(self.jog_release)
         self.Robot_gon_R_button.setFixedWidth(50)
         hbox.addStretch()
         hbox.addWidget(lbl)
@@ -589,6 +576,7 @@ class RobotControlWidget(RawWidget):
     """ Local fix 2026-12-08: move along an axis at the speed typed in a box (sign = +1 or -1).
         Sends nothing if the box is not a number. """
     def move_from_edit(self, axis, edit, sign, name):
+        self.jog = "" # 2026-12-18: nothing sent yet
         speed = self.read_number(edit, name)
         if speed is not None:
             self.move_func(axis, sign*speed)
@@ -604,6 +592,19 @@ class RobotControlWidget(RawWidget):
         self.send_to_server("RC.set_gains %s"%str_command)
         print("Sending RC.set_gains %s"%str_command + " to the server")
 
+    """ 2026-12-18: is the robot tracking a star now? "closed": in the closed loop (ROBOT_TRACK, ST_SLEW_CLOSE);
+        "turning": ROBOT_TRACK on its way there (ST_READY_TO_SLEW: levelling, ST_SLEW_BLIND); "" otherwise, and when
+        RC.status gives no usable answer (then the buttons do what they always did). """
+    def tracking_mode(self):
+        try:
+            status = json.loads(self.socket.send_command("RC.status"))
+        except Exception:
+            return ""
+        if not isinstance(status, dict) or status.get("loop_status") != 4:
+            return ""
+        st = status.get("st_status")
+        return "closed" if st == 3 else "turning" if st in (1, 2) else ""
+
     """ Move the robot along the required axis at a given velocity"""
     def move_func(self,axis,velocity):
         # Prevent lifting z axis when it is at the top
@@ -615,12 +616,45 @@ class RobotControlWidget(RawWidget):
             except ValueError:
                 self.response_label.append("Invalid Z position value.")
                 return
+        self.jog = ""
         command = ["1","0","0","0","0","0","0","0"]
         command[axis+1] = str(velocity)
         str_command = ",".join(command)
+        # 2026-12-18: while the robot tracks a star, X, Y and Z are sent with RC.track: it moves and goes on tracking
+        # (the closed loop keeps turning it; robotThread.cpp track() adds these velocities). RC.translate would end
+        # the tracking, and with it a run of star_to_fibre.py that waits for the deputy to be put in place by hand.
+        # Turning it by hand (roll, pitch, yaw, goniometer) would work against the star loop: refused while it
+        # tracks. While it levels or slews to the star nothing is sent: RC.track would cut a blind slew short.
+        mode = self.tracking_mode()
+        if mode == "closed" and axis <= 2:
+            self.jog = "track"
+            self.send_to_server("RC.track %s"%str_command)
+            print("moving %s at %s, tracking goes on"%(axis,velocity))
+            return
+        if mode == "closed":
+            self.response_label.append("Not sent: %s tracks a star. While it tracks only X, Y and Z move it (it goes on tracking); "
+                                       "to turn it by hand, press Stop first." % self.name)
+            return
+        if mode == "turning":
+            self.response_label.append("Not sent: %s is levelling or turning to its star. Wait until it tracks (ST_SLEW_CLOSE), "
+                                       "or press Stop first." % self.name)
+            return
+        self.jog = "translate"
         self.send_to_server("RC.translate %s"%str_command)
         print("moving %s at %s"%(axis,velocity))
         return
+
+    """ 2026-12-18: a jog button or key released. After a jog sent with RC.track (the robot tracks): zero translation,
+        tracking goes on. After one sent with RC.translate: as before, Stop (RC.translate 1,0,...), then the Level
+        button's command. After a press that sent nothing (refused, or the speed box not a number): nothing, so that
+        a tracking robot is not stopped by a button it was not moved with. """
+    def jog_release(self):
+        jog, self.jog = self.jog, ""
+        if jog == "track":
+            self.send_to_server("RC.track 1,0,0,0,0,0,0,0")
+        elif jog == "translate":
+            self.stop_button_func()
+            self.level_button_func()
     
     """When the keyboard is pressed, move corresponding axis"""
     def keyPressEvent(self, event):
@@ -632,6 +666,9 @@ class RobotControlWidget(RawWidget):
             super().keyPressEvent(event)
             return
 
+        # 2026-12-18: a key held down repeats; while a jog with tracking goes on, the repeats send nothing more
+        if event.isAutoRepeat() and self.jog == "track":
+            return
         # Local fix 2026-12-08: move_from_edit sends nothing (and shows a message) if the speed box is not a number
         if event.key() == Qt.Key_A:
             self.move_from_edit(0, self.Robot_X_edit, -1, "X Translation speed")
@@ -666,8 +703,9 @@ class RobotControlWidget(RawWidget):
 
         if event.key() in [Qt.Key_A, Qt.Key_D, Qt.Key_W, Qt.Key_S, Qt.Key_Up, Qt.Key_Down,
                            Qt.Key_Left, Qt.Key_Right, Qt.Key_Comma, Qt.Key_Period]:
-            self.stop_button_func()
-            self.level_button_func()
+            if event.isAutoRepeat() and self.jog == "track":
+                return # the key is still held down
+            self.jog_release()
 
     def print_status(self):
         if self.socket.connected:
