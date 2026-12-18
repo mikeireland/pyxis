@@ -13,15 +13,29 @@ What is different from star_to_fibre.py (which still works, unchanged):
   - It is not a list of steps that ends at the first problem. It looks at everything 4 times a second and works on
     whatever is missing, from the bottom up: robots ready -> target -> both robots tracking -> the deputy's LEDs
     seen -> pupil aligned -> star found on the FI camera and held -> fine lock -> fibre. When something that was
-    done breaks (a server restarted, tracking lost, the LEDs covered, the star lost), it is done again. It never
-    gives up by itself; it waits, says why, and tries again.
+    done breaks (a server restarted, tracking lost, the LEDs covered, the star lost), it is done again. It does
+    not give up by itself; it waits, says why, and tries again. Except (2026-12-18, after a comparison with
+    star_to_fibre.py in its simulator): what trying again would make worse waits for a person and is not tried
+    again until that person has done something ("STOPPED, needs a person": the telescope turns away from the star
+    because its elevation direction is wrong - again once RC.set_el_dir has changed it; the controller wants to
+    turn more than --max-turn; the pupil alignment pushes the deputy away; a robot that keeps stopping itself on
+    its accelerometers). And a robot that somebody stopped (the GUI's Stop, RC.stop, stop_STprocess: it stops
+    tracking with no fault) ends the run, the other robot going on as it is: whoever stopped it wanted it to stop.
+    Track in the 3-D view starts again.
   - The one step done by people: bringing the deputy to where Navis's coarse metrology camera sees both its LEDs.
     When the LEDs are not seen, it switches the LED flash on, says so ("move Sinistra ...") and waits for them,
-    however long that takes.
-  - Moving a robot by hand does not interrupt it. When somebody else drives or stops a robot (the panel, the GUI,
-    the joystick) or picks it up, it lets go of that robot at once ("hands off": no command to it, the pupil
+    however long that takes. The LEDs count as seen as star_to_fibre.py counts them: both found at a possible
+    distance (CM.getDistance, 0.4-4 m) and standing still (within 3 px) for 3 s. The coarse metrology server
+    reports noise as a pair of "LEDs" that jumps from one frame to the next; the pupil alignment is not run on it,
+    and is stopped when the LEDs are lost.
+  - Moving a robot by hand does not interrupt it. The GUI's X, Y and Z buttons move a tracking robot and it goes
+    on tracking (RC.track, gui/classes/RobotControlWidget.py). When somebody else drives a robot that does not
+    track, or picks one up, it lets go of that robot at once ("hands off": no command to it, the pupil
     alignment and the search that would push it are stopped), waits until the robot has been still for
     --quiet seconds, and then carries on from where things are then (tracking again, aligning again, ...).
+    A robot that stopped itself because it was lifted or tipped (its controller: "the accelerometer readings
+    make no sense") is cleared (RC.start, RC.stop) once it stands still and within 15 deg of level, and turned to
+    the star again.
   - The independent parts run at the same time: both robots slew together, the cameras are set up while the robots
     turn. Every server is asked through one I/O thread (zbus.py): a server that does not answer delays nobody else.
   - The state, the step it works on, what it waits for and what a person has to do are written to --status (JSON,
@@ -57,6 +71,16 @@ ALIGN_OK_MM, ALIGN_USABLE_MM, ALIGN_TIMEOUT_S = 5.0, 10.0, 300.0   # fi_search p
 FI_WINDOW = (420, 252, 500, 600)
 SLOW_S = 70.0               # connect, stop, reconfigure: the camera servers answer only when it is done
 TICK_S = 0.25
+# the deputy's LEDs, judged as star_to_fibre.py judges them (2026-12-18). Seen: for LEDS_STEADY_S every new reading
+# a pair at a possible distance (noise gives "LEDs" from 0.16 to 10 m, 9 Dec), none of the four coordinates moving
+# more than LEDS_STILL_PX. Kept while every new reading is such a pair no further than LEDS_JUMP_PX from the one before
+# (the pupil alignment moves them a few px a second; noise jumps anywhere)
+LEDS_MM = (400.0, 4000.0)
+LEDS_STEADY_S, LEDS_STILL_PX, LEDS_JUMP_PX = 3.0, 3.0, 40.0
+LEVEL_MAX_DEG = 15.0        # the robot controller stops on readings beyond this (robotThread.cpp ReadingsPlausible)
+FAULT_CLEARS_MAX, FAULT_CLEARS_S = 5, 600.0     # accelerometer stops cleared by this program: at most 5 in 10 minutes
+ALIGN_AWAY_MM = 15.0        # the pupil alignment has made the error this much larger than its best: it pushes away
+OPERATOR_STOP_S = 3.0       # not tracking this long, no fault, the state machine's process stopped: somebody's Stop
 
 # what the stages are called on the page and in the log, in their order
 STAGES = [("robots", "Robots ready", "机器人就绪"), ("target", "Target", "设目标"), ("track", "Tracking", "跟踪"),
@@ -155,19 +179,30 @@ def end_running(setup, say):
 
 
 class ActionFailed(Exception):
-    """This attempt did not work; tried again after a pause."""
+    """This attempt did not work; tried again after a pause (retry_s, or longer each time)."""
 
-    def __init__(self, en, zh=None):
+    def __init__(self, en, zh=None, retry_s=None):
         super().__init__(en)
         self.en, self.zh = en, zh or en
+        self.retry_s = retry_s
 
 
 class NeedsPerson(ActionFailed):
     """Cannot go on without somebody doing something; asked on the page, checked again after retry_s."""
 
     def __init__(self, en, zh, retry_s=20.0):
-        super().__init__(en, zh)
-        self.retry_s = retry_s
+        super().__init__(en, zh, retry_s)
+
+
+class Latched(NeedsPerson):
+    """
+    Trying again by itself would make it worse, or cannot work before a person has changed something: asked on the
+    page and NOT tried again until until() is true (checked 4 times a second), or the run is started again (Track).
+    """
+
+    def __init__(self, en, zh, until=None):
+        super().__init__(en, zh, float("inf"))
+        self.until = until or (lambda: False)
 
 
 def js(text):
@@ -214,11 +249,14 @@ class Hands(object):
         self.tilt = None
         self.was_tracking = False
         self.ours_until = 0.0       # a change of state until then was caused by this program
+        self.fault = ""             # the robot controller's fault text at the last look
+        self.handled = 0            # how often somebody has taken it in hand (hands off) during this run
+        self.stop_seen = None       # stopped tracking, no fault, not by this program: since when (somebody's Stop?)
 
 
 class Node(object):
     __slots__ = ("key", "stage", "ok", "raw", "ok_since", "bad_since", "text_en", "text_zh", "task", "retry_at", "fails",
-                 "first_ok", "blocked", "grace")
+                 "first_ok", "blocked", "grace", "latch")
 
     def __init__(self, key, stage, grace):
         self.key, self.stage, self.grace = key, stage, grace
@@ -230,6 +268,7 @@ class Node(object):
         self.fails = 0
         self.first_ok = None
         self.blocked = None         # (en, zh) of a NeedsPerson
+        self.latch = None           # until() of a Latched failure: not started again before it is true
 
 
 class Autopilot(object):
@@ -269,7 +308,12 @@ class Autopilot(object):
         self.hands = {r: Hands() for r in self.robots}
         self.loop_seen = {r: (None, 0.0) for r in self.robots}        # RC loop counter, when it last changed
         self.err_hist = {r: collections.deque(maxlen=200) for r in self.robots}   # (t, arcsec) fresh offsets
-        self.leds_hist = collections.deque(maxlen=40)                   # (t, signature) of LED readings > 0
+        self.leds_hist = collections.deque(maxlen=200)                  # (t, pair) of good new LED readings, in a row
+        self.leds_last, self.leds_bad_t = None, time.time()             # the last new reading; when the last bad one came
+        self.fault_clears = {r: collections.deque(maxlen=20) for r in self.robots}   # when accelerometer stops were cleared
+        self.ended = None           # (code, en, zh) once the run has ended by itself (somebody's Stop)
+        self.leds_found = 0         # how often the LEDs have been found (seen standing still) during this run
+        self.align_off_t = 0.0      # when the pupil alignment was last stopped because the LEDs were not seen
         self.align_hist = collections.deque(maxlen=200)                 # (t, v, h) of new alignment readings
         self.solved = {}            # robot -> (t, d_az, d_alt) of the last pre-slew solve
         self.events = collections.deque(maxlen=80)
@@ -357,6 +401,7 @@ class Autopilot(object):
                 ("fi:target", "fi", "FI.get_target_position %d" % self.flag, 2.0, 1.5)]
         if "Running" in str(self.obs["cm:status"].value):
             out.append(("cm:leds", "cm", "CM.getLEDs", 0.5, 1.5))
+            out.append(("cm:dist", "cm", "CM.getDistance", 0.5, 1.5))
             out.append(("cm:align", "cm", self.cm_align_cmd, 0.5, 1.5))
         return [p for p in out if now - self.obs[p[0]].t_ask >= p[3] - 0.01]
 
@@ -397,10 +442,19 @@ class Autopilot(object):
         leds = self.obs["cm:leds"]
         if leds.t == now and isinstance(leds.value, dict):
             vals = [leds.value.get(k) for k in ("LED1_x", "LED1_y", "LED2_x", "LED2_y")]
-            if all(isinstance(v, (int, float)) and v > 0 for v in vals):
-                sig = tuple(round(float(v), 4) for v in vals)
-                if not self.leds_hist or self.leds_hist[-1][1] != sig:
-                    self.leds_hist.append((now, sig))
+            pair = tuple(round(float(v), 4) for v in vals) if all(isinstance(v, (int, float)) for v in vals) else None
+            if pair is not None and pair != self.leds_last:     # the server repeats its last reading: new ones only
+                self.leds_last = pair
+                dist = self.fresh("cm:dist", 2.0, now) or {}
+                try:
+                    mm = float(dist["d_mm"]) if dist.get("valid") else None
+                except (KeyError, TypeError, ValueError):
+                    mm = None
+                if min(pair) > 0 and mm is not None and LEDS_MM[0] <= mm <= LEDS_MM[1]:
+                    self.leds_hist.append((now, pair))
+                else:                   # not found (-1), or noise at an impossible distance: start again
+                    self.leds_hist.clear()
+                    self.leds_bad_t = now
         a = self.obs["cm:align"]
         if a.t == now and isinstance(a.value, dict):
             try:
@@ -518,10 +572,19 @@ class Autopilot(object):
                 return True, "coarse metrology camera in 1-frame mode", "粗测量相机一帧一存"
             return False, "coarse metrology camera: %s" % (state or "no answer"), "粗测量相机：%s" % (state or "不回话")
         if key == "leds":
-            new = [t for t, _ in self.leds_hist if now - t < 5.0]
-            if len(new) >= 2:
+            good = [(t, p) for t, p in self.leds_hist if now - t < 60.0]
+            if not good or now - good[-1][0] > 3.0:
+                return False, "the LEDs of %s are not seen" % d, "没看到 %s 的两颗灯" % d
+            if self.nodes["leds"].ok:
+                if len(good) >= 2 and max(abs(a - b) for a, b in zip(good[-1][1], good[-2][1])) > LEDS_JUMP_PX:
+                    return False, "the LEDs of %s jumped: noise, not the LEDs" % d, "%s 的两颗灯跳了：是噪声，不是灯" % d
                 return True, "both LEDs of %s seen" % d, "看到 %s 的两颗灯" % d
-            return False, "the LEDs of %s are not seen" % d, "没看到 %s 的两颗灯" % d
+            recent = [p for t, p in good if now - t <= LEDS_STEADY_S]
+            if now - self.leds_bad_t < LEDS_STEADY_S or now - good[0][0] < LEDS_STEADY_S or len(recent) < 4 or \
+                    max(max(p[k] for p in recent) - min(p[k] for p in recent) for k in range(4)) >= LEDS_STILL_PX:
+                return False, "the LEDs of %s: not yet seen standing still for %.0f s" % (d, LEDS_STEADY_S), \
+                    "%s 的两颗灯：还没有稳定地看到 %.0f 秒" % (d, LEDS_STEADY_S)
+            return True, "both LEDs of %s seen, standing still" % d, "看到 %s 的两颗灯，站稳了" % d
         if key == "align":
             p = self.process("CM", d)
             a = self.alignment(now)
@@ -602,10 +665,12 @@ class Autopilot(object):
                         if now - n.ok_since < 4.0:
                             continue
                     n.ok, n.ok_since = True, n.ok_since or now
-                    n.blocked = None
+                    n.blocked, n.latch = None, None      # done (by somebody else, too): nothing waits for a person any more
                     self.prompts.pop(key, None)
                     if n.first_ok is None:
                         n.first_ok = now
+                    if key == "leds":
+                        self.leds_found += 1
                     self.event("[%s] done: %s" % (key, en), "[%s] 好了：%s" % (key, zh))
             else:
                 if key == "lock" and not n.ok:
@@ -615,6 +680,14 @@ class Autopilot(object):
                     if now - n.bad_since > n.grace or self.dropped(key, now):
                         n.ok, n.ok_since = False, None
                         self.event("[%s] lost: %s" % (key, en), "[%s] 丢了：%s" % (key, zh))
+                        if key == "leds":
+                            asyncio.ensure_future(self.align_off_without_leds())
+        # the pupil alignment pushes the deputy on whatever the coarse metrology server reports, noise included: it runs
+        # only while the LEDs are seen now (not only within the grace of the leds step)
+        if self.go and not self.nodes["leds"].raw and now - self.align_off_t > 2.0 and \
+                self.process("CM", self.deputy) not in ("STOP", "?"):
+            self.align_off_t = now
+            asyncio.ensure_future(self.align_off_without_leds())
         for stage, _, _ in STAGES:
             if stage not in self.time_to and all(n.ok for n in self.nodes.values() if n.stage == stage):
                 self.time_to[stage] = round(now - self.t0, 1)
@@ -628,16 +701,60 @@ class Autopilot(object):
             self.event("no longer everything in place: working on it", "不再全部到位：正在恢复")
 
     def dropped(self, key, now):
-        """Lost at once, without grace: the robot is no longer tracking at all, or is in somebody else's hands."""
+        """Lost at once, without grace: the robot is no longer tracking at all, or is in somebody else's hands; the
+        pupil alignment is no longer running."""
         if key.startswith("track:"):
             r = key[6:]
             s = self.rc(r, now) or {}
             return self.hands[r].off or (s and s.get("gss_state") != "ROBOT_TRACK" and self.process("ST", r) == "STOP")
+        if key == "align":
+            return self.process("CM", self.deputy) == "STOP"
         return False
+
+    def fsm_stopped(self, r, now):
+        """The state machine stopped this robot itself (battery CRITICAL, motor current OVER)."""
+        def level(key):
+            v = self.fresh(key, 15.0, now)
+            return (v.get(r) or {}).get("level") if isinstance(v, dict) else None
+        return level("fsm:power") == "CRITICAL" or level("fsm:motor") == "OVER"
+
+    async def align_off_without_leds(self):
+        """The pupil alignment on Navis would push the deputy on noise: stopped while the LEDs are not seen. The deputy
+        goes on tracking (stop_CMalign only zeroes the alignment velocities of a tracking robot)."""
+        d = self.deputy
+        if not self.go or self.process("CM", d) in ("STOP", "?") or self.nodes["leds"].raw:
+            return
+        self.event("the LEDs of %s are not seen now (%s): pupil alignment stopped, so that it does not push %s on noise" % (
+            d, self.nodes["leds"].text_en, d), "现在看不到 %s 的两颗灯（%s）：先停光瞳对准，免得它照着噪声推 %s" % (
+            d, self.nodes["leds"].text_zh, d))
+        self.hands[d].ours_until = time.time() + 3.0
+        try:
+            await self.fsm("stop_CMalign %s" % d)
+            self.obs["fsm:CM"].t_ask = 0.0
+        except ActionFailed as e:
+            self.event(e.en, e.zh)
+
+    def handled_since(self, r, then=None):
+        """For Latched: true once somebody has moved robot r by hand (hands off, then still for --quiet s) after now."""
+        h, n0 = self.hands[r], self.hands[r].handled
+
+        def done():
+            if h.handled > n0 and not h.off:
+                if then is not None:
+                    then()
+                return True
+            return False
+        return done
 
     # ================================================================== hands off
     def watch_hands(self, now):
-        """Somebody else moves, stops or picks up a robot: leave it alone until it has been still for --quiet s."""
+        """
+        Somebody else moves, stops or picks up a robot: leave it alone until it has been still for --quiet s.
+        A robot that stopped tracking with no fault, not by this program, and whose state machine process has stopped
+        too (the GUI's Stop, RC.stop, stop_STprocess) for OPERATOR_STOP_S: whoever stopped it wanted it to stop, so
+        the run ends (self.ended; the state machine's own stops, battery CRITICAL or motor current OVER, and its
+        restarts, SOFT_RESET, are not that).
+        """
         for r in self.robots:
             h, s = self.hands[r], self.rc(r, now)
             if not s:
@@ -646,32 +763,56 @@ class Autopilot(object):
             tilt = (s.get("roll"), s.get("pitch"))
             tracking = s.get("gss_state") == "ROBOT_TRACK"
             closed = tracking and s.get("st_status") == 3
+            fault = s.get("fault") or ""
+            link_ok = s.get("link", "ok") == "ok"
             moved = h.motors is not None and motors is not None and len(motors) == len(h.motors) and \
                 max(abs(a - b) for a, b in zip(motors, h.motors)) > 15
             tilted = h.tilt is not None and None not in tilt and None not in h.tilt and \
                 max(abs(tilt[0] - h.tilt[0]), abs(tilt[1] - h.tilt[1])) > 300
             ours = now < h.ours_until
             fsm_busy = self.process("ST", r) not in ("STOP", "?") and not closed      # levelling, slewing: the state machine's
-            why = None
-            if moved and not tracking and not ours and not fsm_busy:
+            why, person = None, True
+            if "accelerometer" in fault and "accelerometer" not in h.fault:
+                # lifted or tipped: the controller stopped by itself (robotThread.cpp AbortTracking), whatever it was doing
+                why = ("%s has been lifted or tipped: it stopped by itself (%s)" % (r, fault), "%s 被抬起或倾斜了，自己停了（%s）" % (r, fault))
+            elif moved and not tracking and not ours and not fsm_busy:
                 why = ("%s is being driven by somebody else" % r, "有人在开动 %s" % r)
             elif tilted and closed and not ours:
                 why = ("%s has been picked up or pushed (its tilt changed)" % r, "%s 被搬动或推动了（倾角变了）" % r)
             elif h.was_tracking and not tracking and not ours and self.go:
-                why = ("%s stopped tracking without this program (stopped by hand, or a fault)" % r,
-                       "%s 不是本程序让它停的跟踪（有人停了它，或者出了故障）" % r)
+                person = False
+                if fault or not link_ok:
+                    why = ("%s stopped tracking by itself: %s" % (r, fault or s.get("link")), "%s 自己停了跟踪：%s" % (r, fault or s.get("link")))
+                else:
+                    h.stop_seen = now
+                    why = ("%s stopped tracking, not by this program (did somebody stop it?)" % r, "%s 停了跟踪，不是本程序让它停的（有人按了 Stop？）" % r)
+            if h.stop_seen is not None:
+                self.operator_stop(r, s, now)
             if moved or tilted:
                 h.last_motion = now
-            h.motors, h.tilt, h.was_tracking = motors, tilt, tracking
+            h.motors, h.tilt, h.was_tracking, h.fault = motors, tilt, tracking, fault
             if why and not h.off:
                 h.off, h.since, h.why_en, h.why_zh = True, now, why[0], why[1]
                 h.last_motion = now
+                h.handled += person
                 self.event("HANDS OFF %s: %s. Nothing is sent to it until it has been still for %.0f s" % (r, why[0], self.args.quiet),
                            "不碰 %s：%s。它静止 %.0f 秒以后才继续" % (r, why[1], self.args.quiet))
                 asyncio.ensure_future(self.let_go(r, tilted and closed))
             elif h.off and now - h.last_motion >= self.args.quiet:
                 h.off = False
                 self.event("%s has been still for %.0f s: carrying on" % (r, self.args.quiet), "%s 已经静止 %.0f 秒：接着做" % (r, self.args.quiet))
+
+    def operator_stop(self, r, s, now):
+        """Robot r stopped tracking with no fault, not by this program (h.stop_seen): somebody's Stop?"""
+        h = self.hands[r]
+        st = self.process("ST", r)
+        idle = s.get("gss_state") == "ROBOT_IDLE" or now - self.loop_seen[r][1] > 3.0     # its controller started again
+        if s.get("gss_state") == "ROBOT_TRACK" or s.get("fault") or s.get("link", "ok") != "ok" or idle or \
+                self.fsm_stopped(r, now) or st in ("SOFT_RESET", "HARD_RESET") or now - h.stop_seen > 30.0:
+            h.stop_seen = None
+        elif now - h.stop_seen >= OPERATOR_STOP_S and st == "STOP" and self.ended is None:
+            self.ended = (4, "%s was stopped by somebody (Stop on its Robot Control tab, RC.stop or stop_STprocess)" % r,
+                          "%s 被人停下了（Robot Control 页的 Stop、RC.stop 或 stop_STprocess）" % r)
 
     async def let_go(self, r, stop_tracking):
         """Stop what would push the robot somebody else is handling."""
@@ -689,6 +830,7 @@ class Autopilot(object):
                 if self.process("CM", r) not in ("STOP", "?"):
                     await self.fsm("stop_CMalign %s" % r)
             if stop_tracking:
+                self.hands[r].ours_until = time.time() + 3.0       # this stop is ours, not somebody's (operator_stop)
                 await self.fsm("stop_STprocess %s" % r)
         except ActionFailed as e:
             self.event(e.en, e.zh)
@@ -723,7 +865,10 @@ class Autopilot(object):
         if not s.get("el_dir_set"):
             raise NeedsPerson("%s: the elevation direction is not set. Run pyxis_night.py probe %s first" % (r, r),
                               "%s 的俯仰方向没设：先运行 pyxis_night.py probe %s" % (r, r), 30.0)
-        if time.time() - self.loop_seen[r][1] > 3.0 or s.get("gss_state") == "ROBOT_IDLE":
+        loop_on = time.time() - self.loop_seen[r][1] <= 3.0
+        if "accelerometer" in (s.get("fault") or "") and s.get("link", "ok") == "ok" and loop_on:
+            await self.clear_lifted(r, s)
+        elif not loop_on or s.get("gss_state") == "ROBOT_IDLE":
             self.doing("robots:" + r, "%s: starting its control loop (RC.start, then zero velocity)" % r,
                        "%s：启动控制循环（RC.start，再发零速度 RC.stop）" % r)
             self.hands[r].ours_until = time.time() + 5.0
@@ -735,6 +880,42 @@ class Autopilot(object):
             if "motor" in n.text_en or "battery" in n.text_en or "tilt" in n.text_en or ": " in n.text_en and "fault" in n.text_en:
                 raise NeedsPerson(n.text_en, n.text_zh, 15.0)
             raise ActionFailed(n.text_en, n.text_zh)
+
+    async def clear_lifted(self, r, s):
+        """
+        The robot was lifted or tipped: its controller stopped by itself and says so ("the accelerometer readings make
+        no sense") until RC.start or RC.track (robotControllerServerFuncs.cpp). Here it has stood still for --quiet s
+        (hands off, watch_hands). Cleared if it stands within LEVEL_MAX_DEG of level; then it is levelled and turned to
+        the star again as at the start. At most FAULT_CLEARS_MAX times in FAULT_CLEARS_S: more often, and nobody
+        touched it, its accelerometers are to be looked at.
+        """
+        try:
+            tilt = max(abs(float(s["roll"])), abs(float(s["pitch"]))) / 3600.0
+        except (KeyError, TypeError, ValueError):
+            tilt = 99.0
+        if tilt >= LEVEL_MAX_DEG:
+            raise NeedsPerson("%s leans %.0f° (at most %.0f°): put it down on its feet, level" % (r, tilt, LEVEL_MAX_DEG),
+                              "%s 倾斜 %.0f°（最多 %.0f°）：把它放平、站稳" % (r, tilt, LEVEL_MAX_DEG), 10.0)
+        now, clears = time.time(), self.fault_clears[r]
+        while clears and now - clears[0] > FAULT_CLEARS_S:
+            clears.popleft()
+        if len(clears) >= FAULT_CLEARS_MAX:
+            raise Latched("%s has stopped itself on its accelerometers %d times in %.0f minutes. If nobody lifted it, look at "
+                          "its accelerometers (RC.status roll, pitch). Not cleared again by this program before somebody has moved it by hand "
+                          "(or send RC.start yourself)" % (
+                              r, len(clears) + 1, FAULT_CLEARS_S / 60),
+                          "%s 在 %.0f 分钟里已经第 %d 次因为加速度计读数不对自己停下。如果没人抬过它，就检查它的加速度计（RC.status 的 roll、pitch）。"
+                          "有人用手挪过它以后，本程序才会再清（也可以自己发 RC.start）" % (r, FAULT_CLEARS_S / 60, len(clears) + 1),
+                          until=self.handled_since(r, then=clears.clear))
+        clears.append(now)
+        self.doing("robots:" + r, "%s stopped itself when it was lifted or tipped; it has stood still for %.0f s, %.1f° from level: "
+                   "clearing that (RC.start, then zero velocity), then it turns to the star again" % (r, self.args.quiet, tilt),
+                   "%s 被抬起或倾斜时自己停了；现在已经静止 %.0f 秒，离水平 %.1f°：清掉这个故障（RC.start，再发零速度 RC.stop），然后重新转向星" % (
+                       r, self.args.quiet, tilt))
+        self.hands[r].ours_until = time.time() + 5.0
+        await self.ask("rc:" + r, "RC.start")
+        await asyncio.sleep(1.0)
+        await self.ask("rc:" + r, "RC.stop")
 
     async def act_target(self):
         ra, dec, name = self.target
@@ -816,6 +997,7 @@ class Autopilot(object):
             self.doing(key, "%s: finding the star (level, slew, closed loop)" % r, "%s：开始找星（调平、盲转、闭环跟踪）" % r)
             self.hands[r].ours_until = time.time() + 8.0
             self.err_hist[r].clear()
+            self.solved.pop(r, None)        # the next attempt looks again where it points: it may have turned since
             await self.fsm_start("start_STprocess %s" % r)
         t0, first_alt, state, t_closed = time.time(), None, "", None
         while True:
@@ -829,6 +1011,17 @@ class Autopilot(object):
                            "%s：%s（离目标 方位 %+.0f\"，高度 %+.0f\"）" % (r, state, o[0], o[1]))
                 if state == "ST_SLEW_BLIND":
                     first_alt = abs(o[1])
+                    # the controller's own idea of the turn, whatever this program's solve said (an elevation direction
+                    # or a solve that is wrong): a blind turn this large is not started again by itself
+                    if max(abs(o[0]), abs(o[1])) / 3600.0 > self.args.max_turn:
+                        self.hands[r].ours_until = time.time() + 5.0
+                        await self.fsm("stop_STprocess %s" % r)
+                        raise Latched("%s's controller wants to turn %+.0f° in azimuth, %+.0f° in altitude (at most %.0f°): stopped. "
+                                      "Turn it roughly towards the star by hand; it tries again once it has stood still for %.0f s after that" % (
+                                          r, o[0] / 3600.0, o[1] / 3600.0, self.args.max_turn, self.args.quiet),
+                                      "%s 的控制器要转方位 %+.0f°、高度 %+.0f°（最多 %.0f°）：已停下。用手把它大致转向这颗星；"
+                                      "转好、静止 %.0f 秒后它自己再试" % (r, o[0] / 3600.0, o[1] / 3600.0, self.args.max_turn, self.args.quiet),
+                                      until=self.handled_since(r))
                 t_closed = now if state == "ST_SLEW_CLOSE" else None
             if self.nodes[key].raw:
                 self.solved.pop(r, None)
@@ -840,12 +1033,18 @@ class Autopilot(object):
                 alt = abs(s["st_offsets"][1])
                 first_alt = alt if first_alt is None else first_alt
                 if alt > first_alt + 900 and alt > 1.3 * first_alt:
+                    self.hands[r].ours_until = time.time() + 5.0
                     await self.fsm("stop_STprocess %s" % r)
-                    raise NeedsPerson("%s turns away from the star in altitude (%.0f\" -> %.0f\"): the telescope leans the other way. "
-                                      "Send RC.set_el_dir %d" % (r, first_alt, alt, -int(s.get("el_dir", 1))),
-                                      "%s 的高度偏差越转越大（%.0f\" 变成 %.0f\"），已停下：镜筒多半倒向了另一侧，发 RC.set_el_dir %d" % (
-                                          r, first_alt, alt, -int(s.get("el_dir", 1))), 60.0)
+                    el0 = int(s.get("el_dir", 1))
+                    # trying again with the same direction turns it further the wrong way each time (44.5° in 6
+                    # minutes in the simulator): only once the elevation direction has been changed
+                    raise Latched("%s turns away from the star in altitude (%.0f\" -> %.0f\"): the telescope leans the other way. "
+                                  "Stopped. Send RC.set_el_dir %d; it carries on by itself after that" % (r, first_alt, alt, -el0),
+                                  "%s 的高度偏差越转越大（%.0f\" 变成 %.0f\"），已停下：镜筒多半倒向了另一侧。发 RC.set_el_dir %d，之后它自己接着做" % (
+                                      r, first_alt, alt, -el0),
+                                  until=lambda: int((self.rc(r) or {}).get("el_dir", el0)) != el0)
             if now - t0 > TRACK_TIMEOUT_S:
+                self.hands[r].ours_until = time.time() + 5.0
                 await self.fsm("stop_STprocess %s" % r)
                 raise ActionFailed("%s: not tracking after %.0f minutes (%s)" % (r, TRACK_TIMEOUT_S / 60, state),
                                    "%s %.0f 分钟还没跟上（%s）" % (r, TRACK_TIMEOUT_S / 60, state))
@@ -871,6 +1070,7 @@ class Autopilot(object):
 
     async def act_leds(self):
         d = self.deputy
+        await self.align_off_without_leds()        # left on from before (another run, by hand): not on noise
         self.doing("leds", "LED flash on; looking for the two LEDs of %s" % d, "开 LED 闪灯，找 %s 的两颗灯" % d)
         await self.ask("cm", "CM.enableLEDs 1")
         t0, asked = time.time(), False
@@ -891,11 +1091,14 @@ class Autopilot(object):
     async def act_align(self):
         d = self.deputy
         if self.process("CM", d) in ("STOP", "?"):
+            while not self.nodes["leds"].raw:      # only on the LEDs seen now (see align_off_without_leds)
+                self.doing("align", "the pupil alignment waits until the LEDs of %s are seen again" % d, "光瞳对准等着重新看到 %s 的两颗灯" % d)
+                await asyncio.sleep(0.5)
             self.doing("align", "starting the pupil alignment (%s moves sideways and up/down, at most 3 mm/s; it stays on)" % d,
                        "开始光瞳对准（%s 会左右、上下慢慢挪，每秒最多 3 mm；之后一直开着）" % d)
             await self.fsm_start("start_CMalign %s" % d)
             self.obs["fsm:CM"].t_ask = 0.0
-        t0, said = time.time(), 0.0
+        t0, said, best = time.time(), 0.0, None
         while True:
             await asyncio.sleep(0.5)
             now = time.time()
@@ -905,12 +1108,32 @@ class Autopilot(object):
             if a and now - said > 8:
                 said = now
                 self.doing("align", "pupil: up/down %+.1f mm, sideways %+.1f mm" % a, "光瞳：上下 %+.1f mm，左右 %+.1f mm" % a)
+            if a and self.process("CM", d) not in ("STOP", "?"):
+                # it should bring the error down; if it makes it larger, its calibration is wrong (the sign of beta or
+                # gamma, the LEDs mixed up): stopped, and not started again by itself
+                far = max(abs(a[0]), abs(a[1]))
+                best = far if best is None else min(best, far)
+                if now - t0 > 5.0 and far > best + ALIGN_AWAY_MM:
+                    self.hands[d].ours_until = time.time() + 3.0
+                    await self.fsm("stop_CMalign %s" % d)
+                    found, handled = self.leds_found, self.handled_since(d)
+                    raise Latched("the pupil alignment pushes %s away (%.0f mm off now, it was %.0f mm): stopped. Look at the "
+                                  "calibration of %sCoarseMet in the setup (beta, gamma, x0, alpha_c) and at which LED is which. "
+                                  "It tries again after %s has been moved by hand, or its LEDs have been lost and found again" % (
+                                      d, far, best, d, d),
+                                  "光瞳对准把 %s 推远了（现在偏 %.0f mm，原来 %.0f mm）：已停下。检查设置里 %sCoarseMet 的标定"
+                                  "（beta、gamma、x0、alpha_c）和两颗灯有没有认反。有人用手挪过 %s，或者灯丢了又重新看到以后，它再试" % (
+                                      d, far, best, d, d),
+                                  until=lambda: handled() or self.leds_found > found)
             hist = [h for h in self.align_hist if now - h[0] < 25]
             if len(hist) > 10 and hist[-1][0] - hist[0][0] > 20 and max(h[1] for h in hist) - min(h[1] for h in hist) < 0.5 \
                     and a and abs(a[1]) < ALIGN_OK_MM and abs(a[0]) >= ALIGN_USABLE_MM:
                 raise NeedsPerson("up/down stays at %+.1f mm: %s's legs are probably at their end. Raise Navis a little" % (a[0], d),
                                   "上下偏差停在 %+.1f mm 不动了：%s 的腿多半到头了。把 Navis 升高一些" % (a[0], d), 30.0)
             if self.process("CM", d) == "STOP" and now - t0 > 5:
+                if not self.nodes["leds"].raw:     # stopped by this program (align_off_without_leds): again once seen
+                    raise ActionFailed("pupil alignment stopped: the LEDs of %s are not seen now" % d,
+                                       "光瞳对准停了：现在看不到 %s 的两颗灯" % d, retry_s=1.0)
                 raise ActionFailed("the pupil alignment stopped by itself", "光瞳对准自己停了")
             if now - t0 > ALIGN_TIMEOUT_S:
                 raise ActionFailed("pupil alignment not converged in %.0f minutes" % (ALIGN_TIMEOUT_S / 60), "光瞳对准 %.0f 分钟没收敛" % (ALIGN_TIMEOUT_S / 60))
@@ -1068,6 +1291,13 @@ class Autopilot(object):
             n.fails = 0
         except asyncio.CancelledError:
             raise
+        except Latched as e:
+            n.fails += 1
+            n.blocked = (e.en, e.zh)
+            self.prompts[key] = (e.en, e.zh)
+            n.retry_at, n.latch = float("inf"), e.until
+            self.event("[%s] STOPPED, needs a person (not tried again by itself): %s" % (key, e.en),
+                       "[%s] 停下了，要人处理（不会自己再试）：%s" % (key, e.zh))
         except NeedsPerson as e:
             n.fails += 1
             n.blocked = (e.en, e.zh)
@@ -1076,7 +1306,7 @@ class Autopilot(object):
             self.event("[%s] needs a person: %s" % (key, e.en), "[%s] 要人处理：%s" % (key, e.zh))
         except ActionFailed as e:
             n.fails += 1
-            n.retry_at = time.time() + min(60.0, 2.0 * 2 ** min(n.fails, 5))
+            n.retry_at = time.time() + (e.retry_s if e.retry_s is not None else min(60.0, 2.0 * 2 ** min(n.fails, 5)))
             self.event("[%s] did not work (%d): %s; again in %.0f s" % (key, n.fails, e.en, n.retry_at - time.time()),
                        "[%s] 没成（第 %d 次）：%s；%.0f 秒后再来" % (key, n.fails, e.zh, n.retry_at - time.time()))
         except Exception as e:      # a bug must not end the whole thing
@@ -1094,6 +1324,16 @@ class Autopilot(object):
             if running and (not ready or self.hands_off(key)):
                 n.task.cancel()
                 continue
+            if n.latch is not None and not running:
+                try:
+                    cleared = bool(n.latch())
+                except Exception:
+                    cleared = False
+                if not cleared:
+                    continue
+                n.latch, n.retry_at, n.blocked = None, 0.0, None
+                self.prompts.pop(key, None)
+                self.event("[%s] what it waited for has been done: trying again" % key, "[%s] 要人处理的已经处理了：再试" % key)
             if n.ok or running or not ready or self.hands_off(key) or now < n.retry_at:
                 continue
             if not self.go:
@@ -1120,6 +1360,8 @@ class Autopilot(object):
                 now = time.time()
                 self.evaluate(now)
                 self.watch_hands(now)
+                if self.ended is not None:
+                    return await self.end_by_itself()
                 self.steer(now)
                 if self.args.exit_at and all(n.ok for n in self.nodes.values() if self.stage_index(n.stage) <= self.stage_index(self.args.exit_at)):
                     self.event("reached '%s': ending as asked (--exit-at)" % self.args.exit_at, "到了“%s”：按 --exit-at 结束" % self.args.exit_at)
@@ -1133,6 +1375,26 @@ class Autopilot(object):
                     self.event("supervisor error: %r at %s" % (e, " / ".join(w.strip() for w in where)), "监控出错：%r，在 %s" % (e, " / ".join(w.strip() for w in where)))
             await asyncio.sleep(max(0.01, TICK_S - (time.monotonic() - t)))
         return 0
+
+    async def end_by_itself(self):
+        """Somebody stopped a robot (watch_hands, operator_stop): nothing that would push it goes on, nothing is
+        started again, the other robot goes on as it is; the run ends (exit code 4)."""
+        code, en, zh = self.ended
+        for n in self.nodes.values():
+            if n.task is not None and not n.task.done():
+                n.task.cancel()
+        for r in self.robots:                      # the search and the pupil alignment push the deputy: stopped
+            await self.let_go(r, stop_tracking=False)
+        for h in self.hands.values():
+            h.off = False
+        en += ". Whoever stopped it wanted it to stop: this run has ended, the other robot goes on as it is. Track starts again."
+        zh += "。停它的人想让它停：这次自动驾驶到此结束，另一台照旧。要接着做，再按 Track。"
+        self.ended = (code, en, zh)
+        self.prompts.clear()
+        self.prompts["ended"] = (en, zh)
+        self.event("ENDED: " + en, "结束：" + zh)
+        self.write_status()
+        return code
 
     @staticmethod
     def stage_index(stage):
@@ -1167,6 +1429,7 @@ class Autopilot(object):
                 "target": {"ra": self.target[0], "dec": self.target[1], "name": self.target[2]} if self.target else None,
                 "deputy": self.deputy, "stage": first_missing or "done", "stages": stages, "prompts": prompts, "doing": doing,
                 "hands": hands, "in_fibre": self.in_fibre_since is not None, "in_fibre_since": self.in_fibre_since,
+                "ended": {"code": self.ended[0], "en": self.ended[1], "zh": self.ended[2]} if self.ended else None,
                 "time_to": self.time_to, "events": list(self.events)[-30:],
                 "io": self.bus.stats.as_dict(), "cpu_s": round(time.process_time(), 2)}
 

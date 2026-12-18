@@ -184,9 +184,14 @@ export class Picker {
           if (run && this.doing()) h += '<div class="doing">' + esc(this.doing()) + '</div>';
           const pr = run ? this.prompt() : null;
           if (pr) h += '<div class="prompt">' + esc(say(pr)) + '</div>';
+          // 2026-12-18: why it ended, in the autopilot's own words (somebody stopped a robot: exit 4), else the command
+          // program's (a Stop from this window, the emergency stop)
+          const ended = a && a.ended, why = this.cmd && this.cmd.why;
           if (!run && this.cmd.exit) h += '<div style="color:var(--alarm)">' + T('Stopped at "', '停在“') + steps()[Math.max(0, Math.min(LAST - 1, k))] +
-            T('". Ask Claude for the reason.', '”。原因问 Claude。') + '</div>';
-        } else if (c.allowed) {
+            T('". ', '”。') + (ended ? esc(say(ended)) : why ? esc(tr(why)) : T('Ask Claude for the reason.', '原因问 Claude。')) + '</div>';
+        }
+        // after a run has ended, Track starts again (the autopilot carries on from where things are)
+        if (!run && c.allowed) {
           if (c.switch) h += '<div style="color:var(--warn);margin-top:6px">' + tr(c.confirm) + '</div>';
           canTrack = true;
         }
