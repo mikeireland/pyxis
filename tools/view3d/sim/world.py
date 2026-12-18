@@ -101,6 +101,7 @@ class RC(Server):
         self.y_mm = self.z_mm = 0.0        # moved sideways / up, true
         self.raw = np.zeros(7)
         self.fault = ""
+        self.tilt = [10.0, -20.0]          # roll, pitch in arcsec (somebody picking the robot up changes them)
         super().__init__()
         threading.Thread(target=self._motors, daemon=True).start()
 
@@ -181,6 +182,23 @@ class RC(Server):
         m = [-y - spin, -x * s3 + y * c3 - spin, x * s3 + y * c3 - spin, -z, -z, -z, el / ARC]
         self.raw = np.clip(np.array(m) * 32677.0 / 0.015, -32767, 32767)
 
+    def carry(self, yaw_arcsec=0.0, el_arcsec=0.0, y_mm=0.0, seconds=4.0):
+        """Somebody picks the robot up, turns and moves it, and puts it down again (tests): during the carry the tilt
+        readings are off; the pointing changes by yaw/el (the sky moves as if the motors had turned that much: the
+        simulated sky only knows the step counts) and the robot moves sideways by y_mm."""
+        def go():
+            n = max(1, int(seconds / 0.1))
+            for i in range(n):
+                with self.lk:
+                    self.tilt = [10.0 + 2500.0 * math.sin(math.pi * (i + 1) / n), -20.0 + 1800.0 * math.sin(math.pi * (i + 1) / n)]
+                    self.steps[0:3] += yaw_arcsec / YAW_STEP / 3.0 / n
+                    self.steps[6] += self.el_dir * el_arcsec / EL_STEP / n
+                    self.y_mm += y_mm / n
+                time.sleep(seconds / n)
+            with self.lk:
+                self.tilt = [10.0, -20.0]
+        threading.Thread(target=go, daemon=True).start()
+
     def angles(self):
         """Azimuth step sum and goniometer steps now."""
         with self.lk:
@@ -195,7 +213,7 @@ class RC(Server):
         with self.lk:
             V = self.vel
             if c == "status":
-                return {"roll": 10.0, "pitch": -20.0, "delta_motors": [int(v) for v in self.steps], "loop_status": self.state,
+                return {"roll": self.tilt[0], "pitch": self.tilt[1], "delta_motors": [int(v) for v in self.steps], "loop_status": self.state,
                         "gss_state": GSS[self.state], "loop_counter": self.counter, "st_status": self.st, "st_state": ST[self.st],
                         "gonio_limits": 3, "link": "ok", "fault": self.fault, "el_dir": self.el_dir, "el_dir_set": True, "el_dir_from": "config",
                         "gains": self.gains, "st_offsets": [self.az, self.alt], "offset_age_s": time.time() - self.t_off if self.t_off else -1.0,
@@ -306,7 +324,11 @@ class CM(Camera):
 
     def __init__(self, world):
         self.w, self.flash, self.offset, self.out, self.legs_mm = world, False, [9.0, -32.0], None, 1e9
+        self.field_mm = (150.0, 300.0)      # up/down, sideways: the LEDs are only seen inside this (both of them)
         super().__init__("CM", exptime=3000.0)
+
+    def leds_seen(self):
+        return self.out is not None and abs(self.out[1]) < self.field_mm[0] and abs(self.out[2]) < self.field_mm[1]
 
     def handle(self, m):
         c = m.split()[0][3:]
@@ -322,6 +344,13 @@ class CM(Camera):
                 down = min(-s.z_mm, self.legs_mm)      # the legs end somewhere
                 self.out = (t, self.offset[0] + down + n[0], self.offset[1] - s.y_mm + 0.5 * turn + n[1])
             _, v, h = self.out
+            if not self.leds_seen():        # as the C++ server: -1 when the two LEDs are not found
+                if c == "getLEDs":
+                    return {"LED1_x": -1, "LED1_y": -1, "LED2_x": -1, "LED2_y": -1}
+                if c == "getDistance":
+                    return {"valid": False, "d_mm": -1.0, "d_raw_mm": -1.0, "sep_px": 0.0, "range_scale": 1.023}
+                z = {"x": 0.0, "y": 0.0}
+                return {"alpha_1": z, "alpha_2": z, "dlt_p": {"x": -1.0, "y": -1.0}, "alpha_t": z, "exp_alpha_t": z, "d_mm": -1.0, "d_raw_mm": -1.0}
             if c == "getLEDs":
                 return {"LED1_x": 686 + 0.1 * v, "LED1_y": 538 + 0.1 * h, "LED2_x": 789 + 0.1 * v, "LED2_y": 548 + 0.1 * h}
             if c == "getDistance":
