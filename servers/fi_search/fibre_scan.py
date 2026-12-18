@@ -130,7 +130,10 @@ class FibreScan(object):
         "step_px": 1.5,
         "max_passes": 3,         # light at the edge of the grid: again around that place
         "max_from_start_px": 18.0,
-        "settle_s": 0.4,         # the fine lock needs about 0.1 s for a step of a few pixels
+        "first_radius_px": 3.0,  # from this radius on, look for the light after every ring (aggressive-optimisation branch)
+        # 0.4 s before the aggressive-optimisation branch; the picture is from the file after next anyway, which began
+        # after the call, so the lock has had at least this long, usually a few tenths of a second more
+        "settle_s": 0.15,        # the fine lock needs about 0.1 s for a step of a few pixels
         "lock_found_min": 0.8,   # part of the images with the star ...
         "lock_rms_px": 4.0,      # ... and their distance from the target, otherwise the place is done again
         "lock_wait_s": 60.0,
@@ -220,36 +223,60 @@ class FibreScan(object):
         return self.result
 
     def _scan(self, start):
+        """
+        aggressive-optimisation branch 2026-12-18: the places are taken ring by ring from the middle outwards, and from
+        first_radius_px on the light is looked for after every ring; the scan ends as soon as the brightest place has
+        been measured all around (places at least one step beyond it in every direction) and the light follows the
+        target (_verify). Light that does not follow does not end the scan: it goes on with the next rings. A pass
+        around a new centre measures only the places not measured yet. Before, all 49 places were always taken, and
+        a pass around a new centre took 49 more.
+        """
         c = self.c
         grid = disc(c["radius_px"], c["step_px"])
         if len(grid) < 13:
             raise Failed("the grid has only %d places: make the radius larger or the step smaller" % len(grid))
         centre, places, images, rms = start, [], [], []
+        light, peak, refused = None, None, []
         for n in range(int(c["max_passes"])):
-            self.points, peak = len(grid), None
-            for k, (dx, dy) in enumerate(grid):
-                self.point = k + 1
-                x, y = centre[0] + dx, centre[1] + dy
-                self._set("SCANNING", "pass %d, place %d of %d" % (n + 1, k + 1, len(grid)))
-                img, r = self._picture_at(x, y)
-                places.append((x, y)); images.append(img); rms.append(r)
-            light = find_light(images)
+            todo = [(centre[0] + dx, centre[1] + dy, math.hypot(dx, dy)) for dx, dy in grid]
+            todo = [p for p in todo if all(math.hypot(p[0] - q[0], p[1] - q[1]) > 0.3 * c["step_px"] for q in places)]
+            self.points, peak, k = len(todo), None, 0
+            while k < len(todo):
+                ring = todo[k][2]
+                while k < len(todo) and abs(todo[k][2] - ring) < 1e-6:
+                    x, y = todo[k][0], todo[k][1]
+                    self.point = k + 1
+                    self._set("SCANNING", "pass %d, place %d of %d" % (n + 1, k + 1, len(todo)))
+                    img, r = self._picture_at(x, y)
+                    places.append((x, y)); images.append(img); rms.append(r)
+                    k += 1
+                if ring + 1e-6 < c["first_radius_px"] and k < len(todo):
+                    continue
+                light = find_light(images)
+                peak = fit_peak(places, light["flux"]) if light["snr"] >= c["snr_min"] else None
+                if peak is None or any(math.hypot(peak["x"] - a, peak["y"] - b) < c["step_px"] for a, b in refused):
+                    continue
+                if math.hypot(peak["x"] - centre[0], peak["y"] - centre[1]) > ring - c["step_px"] + 1e-6 and k < len(todo):
+                    continue        # not measured all around yet: the next ring
+                break
             self.table = [(n + 1, round(p[0], 2), round(p[1], 2), round(q, 2), round(float(f), 2)) for p, q, f in zip(places, rms, light["flux"])]
-            if light["snr"] >= c["snr_min"]:
-                peak = fit_peak(places, light["flux"])
-            self.io.log("fibre: pass %d: strongest patch of light %.1f times the noise%s" % (n + 1, light["snr"],
+            self.io.log("fibre: pass %d, %d places: strongest patch of light %.1f times the noise%s" % (n + 1, len(places), light["snr"],
                         "" if peak is None else ", best place (%.1f, %.1f), width %.1f px" % (peak["x"], peak["y"], peak["fwhm"])))
             if peak is None:
                 self.result = {"found": False, "target": list(start), "snr": light["snr"], "places": len(places),
                                "why": "no light on the science camera with the target within %.1f px of (%.1f, %.1f)" % (c["radius_px"], centre[0], centre[1])}
                 return
-            off = math.hypot(peak["x"] - centre[0], peak["y"] - centre[1])
             if math.hypot(peak["x"] - start[0], peak["y"] - start[1]) > c["max_from_start_px"]:
                 self.result = {"found": False, "target": list(start), "snr": light["snr"], "places": len(places),
                                "why": "the light gets stronger more than %.0f px from the target: move the target there (FI.set_target) and check what that is" % c["max_from_start_px"]}
                 return
-            if off <= c["radius_px"] - c["step_px"]:
-                break
+            off = math.hypot(peak["x"] - centre[0], peak["y"] - centre[1])
+            if off <= c["radius_px"] - c["step_px"] or k < len(todo):
+                self._verify(start, peak, light, len(places))
+                if self.result["found"] or k >= len(todo):
+                    return
+                refused.append((peak["x"], peak["y"]))   # light that does not follow: look further
+                continue
             centre = (peak["x"], peak["y"])     # it is at the edge: look around there too
         self._verify(start, peak, light, len(places))
 

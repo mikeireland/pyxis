@@ -65,14 +65,27 @@ class Search(object):
         "step_px": 5.0,        # star tracker pixels between points (71")
         "rings": 4,
         "max_rings": 13,
-        "settle_s": 0.8,       # after the robot has got there
-        "dwell_s": 0.6,        # look for at least this long at each point ...
-        "dwell_frames": 5,     # ... and at least this many new FI images (give up waiting after dwell_max_s)
+        # aggressive-optimisation branch 2026-12-18: settle 0.8 -> 0.5 s and dwell 0.6 s / 5 images -> 0.4 s / 4 images
+        # (the images are watched all the time while the robot moves and settles, and the field of the FI camera is
+        # about 2.5 steps wide, so a point seen too briefly is seen again from the next one); the waits for the star
+        # tracker's next measurement end as soon as it is there (_await_solve); spots far from where the star should
+        # be are not used while centring (_near_model). test_search_core.py, 400 searches in virtual time each:
+        # found within 60" 394 -> 394, wrong place 5 -> 3, median time 89/91/111/106 s -> 78/85/98/89 s.
+        # Shorter looks while verifying and centring were faster still but went wrong more often with 45-67" of jitter.
+        "settle_s": 0.5,       # after the robot has got there
+        "dwell_s": 0.4,        # look for at least this long at each point ...
+        "dwell_frames": 4,     # ... and at least this many new FI images (give up waiting after dwell_max_s)
         "dwell_max_s": 4.0,
         "confirm_n": 3,        # of confirm_of images must show the star within confirm_px of each other
         "confirm_of": 8,
         "confirm_px": 45.0,    # the tracking jitter moves it (17" typical = 25 px)
         "dither_px": 2.0,      # star tracker pixels, to see whether the spot follows the robot
+        "verify_look_s": 1.2,  # at each of the 10 places of the dither
+        "verify_frames": 6,
+        "centre_look_s": 3.0,  # after each step towards the target
+        "centre_frames": 20,
+        "centre_gate_px": 90.0,  # FI pixels: farther from where the relation puts the star, a spot is not the star
+        "solve_wait_s": 1.5,   # longest wait for the star tracker's measurement after the last image (was always 1.2 s)
         "target": [633.0, 632.0],
         "target_tol_px": 10.0,
         "centre_tries": 14,
@@ -208,6 +221,13 @@ class Search(object):
                     raise Failed("no new images from the FI camera")
                 return out
 
+    def _await_solve(self, t):
+        """Take in images until the star tracker has a measurement from time t or later, so that _star_at can place the
+        spots seen until t; at most solve_wait_s (aggressive-optimisation branch: this was a fixed look of 1.2 s)."""
+        end = self.io.now() + self.c["solve_wait_s"]
+        while self.io.now() < end and not (self.history and self.history[-1][0] >= t):
+            self._poll()
+
     def _confirm(self):
         """Several images in a short time show a spot in about the same place?"""
         seen = [d for _, d in self._look(0.5, self.c["confirm_of"]) if d["found"]]
@@ -274,12 +294,14 @@ class Search(object):
         """Small square around the present point while watching the spot. Returns the fit or None."""
         x0, y0 = self.pos
         d = self.c["dither_px"]
-        spots = []
+        spots, t_last = [], self.io.now()
         for k, (u, v) in enumerate([(0, 0), (d, 0), (d, d), (0, d), (-d, d), (-d, 0), (-d, -d), (0, -d), (d, -d), (0, 0)]):
             self._set("VERIFYING", "does the spot follow the robot? step %d of 10" % (k + 1))
             self._goto(x0 + u, y0 + v)
-            spots += [(t, q["x"], q["y"]) for t, q in self._look(1.2, 6) if q["found"]]
-        self._look(1.2, 2)  # let the star tracker measurement after the last image arrive
+            looks = self._look(self.c["verify_look_s"], self.c["verify_frames"])
+            t_last = looks[-1][0]
+            spots += [(t, q["x"], q["y"]) for t, q in looks if q["found"]]
+        self._await_solve(t_last)  # the star tracker measurement after the last image
         spots = self._drop_still_spot(spots)
         fit = self._fit(spots)
         self.io.log("measured with %d spots: %s" % (len(spots), "no fit" if fit is None else
@@ -303,6 +325,27 @@ class Search(object):
         self.rejected.append(g)
         self.io.log("the spot at FI (%.0f, %.0f) does not follow the robot: ignored from now on" % g)
         return [s for s in spots if math.hypot(s[1] - g[0], s[2] - g[1]) >= 12]
+
+    def _near_model(self, spots, A, b):
+        """
+        aggressive-optimisation branch 2026-12-18: only the spots within centre_gate_px of where the relation so far
+        puts the star (from the star tracker's measurement at the time of the image). A ghost or a hot pixel that
+        shows up while the star is out of the field stays where it is while the robot moves the star, and used to be
+        taken for the star: the search then said "centred" on it.
+        """
+        out = []
+        for t, x, y in spots:
+            st = self._star_at(t)
+            if st is None:
+                out.append((t, x, y))   # cannot tell: as before
+                continue
+            p = A @ np.array(st) + b
+            if math.hypot(x - p[0], y - p[1]) <= self.c["centre_gate_px"]:
+                out.append((t, x, y))
+        if len(out) < len(spots):
+            self.io.log("%d of %d spots are more than %.0f px from where the star should be: not used" % (
+                len(spots) - len(out), len(spots), self.c["centre_gate_px"]))
+        return out
 
     @staticmethod
     def _plausible(fit):
@@ -478,8 +521,10 @@ class Search(object):
                 go = go * longest / n
             self._set("CENTRING", "try %d" % (k + 1))
             self._goto(self.pos[0] + go[0], self.pos[1] + go[1])
-            new = [(t, d["x"], d["y"]) for t, d in self._look(3.0, 20) if d["found"]]
-            self._look(1.2, 2)
+            looks = self._look(self.c["centre_look_s"], self.c["centre_frames"])
+            new = [(t, d["x"], d["y"]) for t, d in looks if d["found"]]
+            self._await_solve(looks[-1][0])
+            new = self._near_model(new, A, b)
             if len(new) < 5:
                 self._goto(*seen_at)
                 longest = max(longest / 2, 1.0)
