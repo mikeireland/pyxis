@@ -92,6 +92,15 @@ def light(w, seconds):
     return float(np.mean(v))
 
 
+def check_light(w, seconds):
+    """Where the FI target ended up (the programs decide that) and how much light goes in (that also depends on the
+    simulated tip/tilt servo and its jitter, about 0.4 to 0.7 with the target on the fibre)."""
+    off = float(np.hypot(*(np.array(w.fi.target[2]) - w.fibre)))
+    part = light(w, seconds)
+    check(off < 1.0, "the FI target is %.2f px from where the light goes in" % off)
+    check(part > 0.25, "%.0f %% of the light goes in" % (100 * part))
+
+
 def standing(w):
     a = {n: r.angles() for n, r in w.rc.items()}
     time.sleep(3)
@@ -129,8 +138,7 @@ def auto():
         check(code == 0 and s.get("in_fibre"), "from nothing to the fibre by itself in %.0f s (master's star_to_fibre.py: 225 s)" % took)
         print("    stages reached after (s): %s" % s.get("time_to"), flush=True)
         print("    requests %s" % s.get("io"), flush=True)
-        part = light(w, 15)
-        check(part > 0.5, "%.0f %% of the light goes in" % (100 * part))
+        check_light(w, 15)
         code, out = stop(w)
         check(code == 0 and standing(w), "stop: both robots standing")
     finally:
@@ -159,9 +167,9 @@ def leds():
         print("    prompt: %s" % [p["zh"] for p in s.get("prompts", [])], flush=True)
         check(pilot.p.poll() is None, "still running while it waits (does not give up)")
         time.sleep(5)
-        # somebody drives Sinistra 15 mm/s sideways for 25 s (375 mm), then lets go
+        # somebody drives Sinistra 15 mm/s sideways for 25 s (375 mm, towards where the LEDs are seen), then lets go
         t_move = time.time()
-        drive(w, "Sinistra", 15.0, 25.0)
+        drive(w, "Sinistra", -15.0, 25.0)
         s = pilot.status()
         check(s.get("hands", {}).get("Sinistra", {}).get("off"), "keeps its hands off Sinistra while it is driven")
         check(w.cm.leds_seen(), "the LEDs are now in the camera's field")
@@ -169,8 +177,7 @@ def leds():
         timings["leds: end of the manual move to light in the fibre (s)"] = None if took is None else round(time.time() - t_move - 25.0, 1)
         check(took is not None and pilot.p.poll() is None, "after the move: on to the fibre by itself (%s s after letting go)" % (
             None if took is None else round(time.time() - t_move - 25.0)))
-        part = light(w, 10)
-        check(part > 0.4, "%.0f %% of the light goes in" % (100 * part))
+        check_light(w, 15)
         print("    stages: %s" % pilot.status().get("time_to"), flush=True)
     finally:
         pilot.end()

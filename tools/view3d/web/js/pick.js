@@ -1,5 +1,8 @@
 // Pointing at a star: its card, the checks from the state program, and the one button that makes the robots move
-// (plan 10). The button only asks view_command.py to start tools/night/star_to_fibre.py; it sends no motion command.
+// (plan 10). The button only asks view_command.py to start tools/night/autopilot.py, which goes from the star to its
+// light in the fibre by itself (aggressive-optimisation branch); it sends no motion command. While it runs, the card
+// and the run bar show its stages, what it is doing, and in yellow what a person has to do (bring the deputy where its
+// LEDs are seen; a robot moved by hand is left alone until it is still).
 //
 // The buttons are made once and never replaced (only shown, hidden or relabelled): a click must not be lost because
 // the card was redrawn between mouse down and mouse up (the review of 2026-12-18). The text above them is redrawn only
@@ -8,9 +11,12 @@
 import { fmtMin } from './astro.js';
 import { T, tr } from './i18n.js';
 
-const STEPS_EN = ['Ready', 'Target', 'Star images', 'Turning', 'Tracking'];
-const STEPS_ZH = ['就绪', '设目标', '解星图', '转向', '跟踪'];
+const STEPS_EN = ['Ready', 'Target', 'Tracking', 'LEDs', 'Pupil', 'Search', 'Fine lock', 'Fibre'];
+const STEPS_ZH = ['就绪', '设目标', '跟踪', '看到灯', '光瞳', '搜索', '细锁', '进光纤'];
 const steps = () => T(STEPS_EN, STEPS_ZH);
+const LAST = STEPS_EN.length;            // all stages reached: the star is in the fibre
+const say = x => (x ? T(x.en, x.zh) : '');
+const esc = t => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;');
 
 function button(act, cls, text) {
   const b = document.createElement('button');
@@ -51,8 +57,13 @@ export class Picker {
     this.bar.id = 'runbar';
     this.bar.className = 'panel';
     this.barText = document.createElement('span');
+    this.barPrompt = document.createElement('div');       // what a person has to do, in yellow (the autopilot's prompt)
+    this.barPrompt.className = 'prompt';
     this.barStop = button('stop', 'stop', 'Stop tracking');
-    this.bar.append(this.barText, this.barStop);
+    const words = document.createElement('div');
+    words.className = 'words';
+    words.append(this.barText, this.barPrompt);
+    this.bar.append(words, this.barStop);
     this.bar.addEventListener('click', e => this.click(e));
     document.body.appendChild(this.bar);
     this.lastInfo = null;
@@ -83,17 +94,34 @@ export class Picker {
     this.render();
   }
 
+  ap() { const a = this.cmd && this.cmd.autopilot; return a && Array.isArray(a.stages) ? a : null; }
+
   progress(f) {
-    // from what the robots report, not from the program's printout
+    // the autopilot's own stages (it looks at the servers 4 times a second); before it has written them, from what
+    // the robots report
+    const a = this.ap();
+    if (a) { const i = a.stages.findIndex(x => !x.ok); return i < 0 ? LAST : i; }
+    if (!f) return 0;
     const tg = f.target, s = this.cmd && this.cmd.star;
     const act = f.order.filter(n => f.robots[n].status === 'active');
     let k = 0;
     if (this.cmd && (this.cmd.running || this.cmd.exit !== null)) k = 1;
     if (k && tg && s && Math.abs(tg.ra_deg - s.ra) < 0.01 && Math.abs(tg.dec_deg - s.dec) < 0.01) k = 2;
     if (k >= 2 && act.some(n => (f.robots[n].st_status ?? 0) >= 1)) k = 3;
-    if (k >= 3 && act.some(n => f.robots[n].st_status === 2)) k = 4;
-    if (k >= 2 && act.every(n => f.robots[n].loop_status === 4 && f.robots[n].st_status === 3)) k = 5;
-    return k;
+    if (k >= 2 && act.every(n => f.robots[n].loop_status === 4 && f.robots[n].st_status === 3)) k = 3;
+    return Math.min(k, 3);
+  }
+
+  // what a person has to do now (yellow), and what the autopilot is doing
+  prompt() { const a = this.ap(); return a && a.prompts && a.prompts.length ? a.prompts[0] : null; }
+  doing() {
+    const a = this.ap();
+    if (!a) return '';
+    if (a.in_fibre) return T('The star is in the fibre; everything is kept in place.', '星光在光纤里；一切保持着。');
+    const d = (a.doing || []).slice().sort((x, y) => y.since - x.since)[0];
+    if (d) return say(d);
+    const st = a.stages.find(x => !x.ok);
+    return st ? T(st.text_en, st.text_zh) : '';
   }
 
   show(b, on, how = '') { const d = on ? how : 'none'; if (b.style.display !== d) b.style.display = d; }
@@ -101,15 +129,24 @@ export class Picker {
   renderBar(f) {
     const run = !!(this.cmd && this.cmd.running) || this.starting || this.stopping;
     let t = '';
+    let p = null;
     if (run) {
-      const k = f ? this.progress(f) : 0;
+      const k = this.progress(f);
       const cmd = this.cmd || {};
       const name = (cmd.running && cmd.star && cmd.star.name) || (this.star && this.star.name) || T('a star', '一颗星');
+      p = this.stopping ? null : this.prompt();
       t = this.stopping ? T('Stopping…', '正在停…')
         : (cmd.preparing || !cmd.running) ? T('Preparing to track ', '准备跟踪 ') + name + T(': ', '：') + tr(cmd.preparing || 'starting')
-        : T('Tracking run for ', '跟踪 ') + name + T(': ', '：') + (k >= 5 ? T('tracking', '跟踪中') : steps()[Math.max(0, Math.min(4, k))]);
+        : T('Star to fibre, ', '星光进光纤：') + name + T(': ', '：') + (k >= LAST ? T('in the fibre', '在光纤里') : steps()[k]) +
+          (this.doing() ? ' · ' + this.doing() : '');
     }
-    if (t !== this.lastBar) { this.barText.textContent = t; this.lastBar = t; }
+    const key = t + '|' + (p ? say(p) : '');
+    if (key !== this.lastBar) {
+      this.barText.textContent = t;
+      this.barPrompt.textContent = p ? say(p) : '';
+      this.barPrompt.style.display = p ? 'block' : 'none';
+      this.lastBar = key;
+    }
     const sl = T('Stop tracking', '停止跟踪');
     if (this.barStop.textContent !== sl) this.barStop.textContent = sl;
     this.show(this.bar, run, 'flex');
@@ -141,9 +178,13 @@ export class Picker {
         h += '</div>';
         const mine = this.cmd && this.cmd.star && Math.abs(this.cmd.star.ra - s.ra) < 1e-6 && Math.abs(this.cmd.star.dec - s.dec) < 1e-6;
         if (run || (mine && this.cmd.exit !== null)) {
-          const k = this.progress(f);
-          h += '<div class="steps">' + steps().map((x, i) => '<span class="' + (i < k ? 'done' : (i === k && run ? 'now' : '')) + '">' + x + '</span>').join('') + '</div>';
-          if (!run && this.cmd.exit) h += '<div style="color:var(--alarm)">' + T('Stopped at "', '停在“') + steps()[Math.max(0, Math.min(4, k))] +
+          const k = this.progress(f), a = this.ap();
+          const blocked = i => a && a.stages[i] && a.stages[i].blocked;
+          h += '<div class="steps">' + steps().map((x, i) => '<span class="' + (i < k ? 'done' : (i === k && run ? (blocked(i) ? 'now blocked' : 'now') : '')) + '">' + x + '</span>').join('') + '</div>';
+          if (run && this.doing()) h += '<div class="doing">' + esc(this.doing()) + '</div>';
+          const pr = run ? this.prompt() : null;
+          if (pr) h += '<div class="prompt">' + esc(say(pr)) + '</div>';
+          if (!run && this.cmd.exit) h += '<div style="color:var(--alarm)">' + T('Stopped at "', '停在“') + steps()[Math.max(0, Math.min(LAST - 1, k))] +
             T('". Ask Claude for the reason.', '”。原因问 Claude。') + '</div>';
         } else if (c.allowed) {
           if (c.switch) h += '<div style="color:var(--warn);margin-top:6px">' + tr(c.confirm) + '</div>';

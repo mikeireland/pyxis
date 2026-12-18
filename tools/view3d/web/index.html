@@ -47,8 +47,10 @@
   #card { right:8px; top:64px; width:330px; padding:10px; z-index:12; display:none; max-height:calc(100% - 330px); flex-direction:column; }
   #card .info { overflow-y:auto; min-height:0; flex:1 1 auto; }
   #card .buttons { flex:0 0 auto; }
-  #runbar { position:absolute; left:420px; bottom:12px; padding:6px 10px; z-index:13; display:none; max-width:400px; align-items:center; gap:10px; }
+  #runbar { position:absolute; left:420px; bottom:12px; padding:6px 10px; z-index:13; display:none; max-width:600px; align-items:center; gap:10px; }
   #runbar span { font-size:12px; }
+  #runbar .prompt, #card .prompt { color:var(--warn); font-weight:600; font-size:13px; margin-top:4px; }
+  #card .doing { color:var(--faint); font-size:11px; margin-top:4px; }
   #runbar .stop { margin:0; white-space:nowrap; }
   #card h3 { margin:0 0 4px 0; font-size:16px; }
   #card .check { padding:1px 0 1px 18px; position:relative; }
@@ -62,6 +64,7 @@
   #card .steps { display:flex; gap:4px; margin-top:6px; }
   #card .steps span { flex:1; text-align:center; padding:3px 0; border-radius:3px; background:#1a2238; color:var(--faint); font-size:11px; }
   #card .steps span.done { background:#1f6b3e; color:#fff; } #card .steps span.now { background:#2e4b8a; color:#fff; }
+  #card .steps span.now.blocked { background:#8a6a12; color:#fff; }
   #estop { position:absolute; inset:0; border:10px solid var(--alarm); z-index:30; pointer-events:none; display:none; }
   #estop div { position:absolute; left:50%; top:46px; transform:translateX(-50%); background:var(--alarm); color:#fff; font-size:20px;
                font-weight:800; padding:6px 18px; border-radius:4px; text-align:center; }
