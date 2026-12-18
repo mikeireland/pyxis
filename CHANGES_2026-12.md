@@ -765,6 +765,20 @@ star 36 star tracker pixels (8.5') from where the calibration of 2025 expects it
 `tools/night/pyxis_night.py` (and with it `star_to_fibre.py`) now keeps one connection per server. With a new one for every request it
 once hung for good in a test, inside libzmq on Windows; the robots and their servers were not affected.
 
+## 7o. Robot View: a 3-D status view of the robots, with a dry run on any PC (18 December)
+
+New folder `tools/view3d` (see its README): a window that shows where the robots are and what they point at, the stages from a chosen
+star to its light in the fibre, the spiral search and the fibre camera as small plots, and the cameras. English or 中文 (button at the top right).
+
+- It only reads: `links.py` has a list of the commands it may send, everything else is refused. "Track this star" starts
+  `star_to_fibre.py`, and is switched off (`allow_tracking = false` in `view3d_config.toml`).
+- `python dry_run.py`: the same window on a simulated Pyxis (`sim/`: the real state machine, plate solvers and search server,
+  simulated robots and cameras, 127.0.0.1 only).
+- It works without Dextra (`[robots]` in `view3d_config.toml`: `active`, `repair`, `absent`).
+- `star_to_fibre.py run --name`: keeps the star's name when the target is given as RA,DEC.
+
+Tested offline only (simulated robots; a replay of the logs of 9 December), **not on the real robots**.
+
 ## 8. Still open / not verified
 
 - The closed loop ran on Navis and Sinistra on 9 December with proportional gains only. The PI loop of 7j has

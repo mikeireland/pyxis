@@ -1,0 +1,9 @@
+__pycache__/
+recordings/
+logs/
+saved.json
+hand.json
+*.tmp
+tests/out/
+# the repository ignores data/ everywhere; the page's star list belongs to the program
+!web/data/

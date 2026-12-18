@@ -1,0 +1,9 @@
+three.js 0.187.0 (MIT), from https://registry.npmjs.org/three/-/three-0.187.0.tgz, downloaded 2026-12-17 with Shan's OK.
+npm integrity sha512-Qiu7R+Cmh8CstZsY1uJOSWnVlfo7ZtNLV7mF8Jltk3LB3AtDu9cRZlcnRKkAk8Y4z6KKw35z7Y7Urd7jWY8etA== and shasum
+face29ee2de9bcc31a1b573a76f224e35e0b2894: both checked against the downloaded file.
+Only these files of the package are kept (sha256):
+  three.module.js    104f56145899722094556490d787aae0617cc2fc3382f31df02d724ea1aee341  (build/)
+  three.core.js      613e370f76638fdef83926642bf256dc9615684922de1ce1f63a8583e5d78578  (build/)
+  controls/OrbitControls.js   e7fca2fe9e7670a828af9b28084669a5909445b7f36f1f26cee9bf8f2961c32c  (examples/jsm/controls/)
+  renderers/CSS2DRenderer.js  256abfc6ae1aa20eb83c10d7a0e26534527df65872e4d52da6354bee78288c34  (examples/jsm/renderers/)
+  LICENSE, package.json

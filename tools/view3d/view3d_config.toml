@@ -1,0 +1,168 @@
+# Pyxis 3-D status view: settings (2026-12-17).
+# Addresses, ports and the coarse metrology calibration come from the Pyxis port_setup.toml; nothing here repeats them.
+# Values changed in the window (the baseline) are kept in saved.json next to this file, not here.
+
+# Paths: relative ones start at this folder, ~ is the user's home. python: empty = the Python that started the view.
+port_setup = '../../gui/port_setup.toml'
+pyxis_repo = '../..'
+panel_status = '~/pyxis_panel/status.json'
+python = ''
+
+deputy = "Sinistra"          # the deputy that is aligned and searched (fi_search.py only does Sinistra)
+baseline_m = 1.3             # default distance of the ideal place (coarse metrology d_mm, camera to LEDs); 0.5-2.5
+allow_tracking = false       # the "Track this star" button. Only Shan switches it on, before its first use on the robots.
+
+# active: connected, checked, waited for. repair: drawn grey, "In repair", never asked. absent: not drawn at all.
+[robots]
+Navis = "active"
+Sinistra = "active"
+Dextra = "repair"
+
+[ports]                      # all on 127.0.0.1 only
+state = 8770                 # view_state.py: the page and its WebSocket
+cams = 8771                  # view_cams.py: camera pictures
+command = 8772               # view_command.py: track a star / stop
+
+[site]                       # the plate solver's own (servers/plate_solver/conversion.py), so that the view agrees with the control
+latitude_deg = -35.321453
+longitude_deg = 149.006198
+
+[limits]
+min_target_alt_deg = 45.0    # star_to_fibre.py MIN_ALT_DEG
+ready_turn_deg = 3.0         # a star needs no body turn if every robot is within this
+min_track_minutes = 10.0     # the Track button needs at least this long above the limit
+leaving_minutes = 30.0       # "leaving soon" ring
+max_turn_deg = 45.0          # star_to_fibre.py --max-turn default; no way to raise it in the window
+lights_max_off_axis_deg = 10.0   # after Navis turns the deputy must stay this close to the coarse metrology camera axis
+
+[tracking]
+good_arcsec = 100.0          # as the panel: closer than this on the sky is "on the star"
+lost_stale_s = 120.0
+
+[align]
+good_mm = 5.0
+stale_s = 3.0                # LED positions older than this: "LEDs not updating"
+jump = 0.2                   # a change of the LED separation by more than this fraction is thrown away
+
+[geometry]
+yaw_arcsec_per_step = 0.068755        # azimuth per step of the SUM of the three wheel counts (robot_driver)
+wheel_mm_per_step = 0.000295          # robotControllerServerFuncs.cpp get_movement
+odometer_factor = 1.07                # the wheels report about 7 % too little (tape measure, 2026-12-09)
+led_separation_mm = 90.0
+pix_per_rad = 2202.898                # 7.6 mm / 3.45 um
+cm_image = [1440, 1080]
+cm_axis_minus_navis_pointing_deg = -89.1   # coarse metrology camera axis = Navis pointing azimuth - 89.1 (9 December, inference, 1-2 deg)
+led_behind_axis_m = 0.055             # the deputy's turning axis is this far behind its LEDs (8 December, 10 deg turn)
+camera_from_navis_axis_m = 0.0        # not measured
+vertical_heading_limit_deg = 3.0      # nearer the vertical the pointing azimuth says nothing about the heading
+moved_heading_deg = 2.0               # a new star fix this far from the step estimate: the robot was carried
+lean_tolerance_deg = 20.0
+
+# Per robot. tau = signed tilt of the tube, 0 vertical, positive to the robot's left (+y).
+# lean_constant_deg: star image orientation minus the position angle of the zenith with tau > 0
+# (9 December logs: Sinistra 89.29 deg, Navis -5.86 deg); with tau < 0 it is 180 deg more (inference).
+# tau_per_step_arcsec: a rising goniometer count tilts the tube to the left (both robots, 8/9 December).
+[robot.Navis]
+color = "#f2f2f2"
+max_tilt_deg = 35.0          # Shan, 2026-12-17: 35 deg until it is measured again
+sides = ["+"]                # Navis can only lean one way
+lean_constant_deg = -5.86
+tau_per_step_arcsec = 0.090
+stale_s = 10.0
+
+[robot.Sinistra]
+color = "#3d8bff"
+max_tilt_deg = 45.0
+sides = ["+", "-"]
+lean_constant_deg = 89.29
+tau_per_step_arcsec = 0.090
+stale_s = 3.0
+
+[robot.Dextra]               # mirror image of Sinistra, nothing measured yet (plan 3.1)
+color = "#ff8a1f"
+max_tilt_deg = 45.0
+sides = ["+", "-"]
+tau_per_step_arcsec = 0.090
+stale_s = 3.0
+
+[poll]                       # seconds between requests
+rc = 0.5
+ps = 1.0
+solve_result = 5.0
+sim_status = 2.0
+fsm = 3.0                    # the state machine handles one command per loop: asked once in 3 s (tests/stress.py)
+fsm_power = 30.0
+cm_status = 2.0
+cm_measure = 1.0
+target = 2.0
+search = 1.0
+fi = 5.0                        # fibre camera server: status and window
+fi_busy = 1.0                   # its target pixels and the fine lock, while the search or the fine lock runs (else fi)
+panel = 0.5
+
+[record]
+on = true
+min_free_gb = 20.0
+
+[cams]                       # view_cams.py (plan 9.2): what each camera's picture costs at most
+fi_max_while_search = 2.0    # fibre camera pictures per second at most while the search, hold or fine lock runs
+slow_s = 0.5                 # a reply slower than this doubles the interval (up to max_interval_s)
+max_interval_s = 30.0
+not_running_s = 5.0          # how often to ask a camera that is not running
+
+# server: the address name in links.Setup; robot: shown only while that robot is active
+[cams.Sinistra_ST]
+label = "Sinistra star tracker"
+server = "Sinistra.ST"
+command = "CST.getlatestimage 2,1"
+small_every_s = 1.0
+large_per_s = 5.0
+robot = "Sinistra"
+
+[cams.Dextra_ST]
+label = "Dextra star tracker"
+server = "Dextra.ST"
+command = "CST.getlatestimage 2,1"
+small_every_s = 1.0
+large_per_s = 5.0
+robot = "Dextra"
+
+[cams.Navis_ST]
+label = "Navis star tracker"
+server = "Navis.ST"
+command = "FST.getlatestimage 2,1"
+small_every_s = 2.0
+large_per_s = 1.0
+robot = "Navis"
+
+[cams.Sinistra_CM]
+label = "Navis camera on Sinistra"
+server = "CM.Sinistra"
+command = "CM.getlatestimage 2,1"
+small_every_s = 1.0
+large_per_s = 5.0
+robot = "Sinistra"
+
+[cams.Dextra_CM]
+label = "Navis camera on Dextra"
+server = "CM.Dextra"
+command = "CM.getlatestimage 2,1"
+small_every_s = 1.0
+large_per_s = 5.0
+robot = "Dextra"
+
+[cams.FI]
+label = "Fibre camera"
+server = "FI"
+command = "FI.getlatestimage 1,0"
+small_every_s = 1.0
+large_per_s = 5.0
+robot = "Navis"
+
+[cams.SC]
+label = "Science camera"
+server = "SC"
+command = "SC.getlatestimage 2,0"
+small_every_s = 1.0
+large_per_s = 5.0
+robot = "Navis"

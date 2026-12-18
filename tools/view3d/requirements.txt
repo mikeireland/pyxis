@@ -1,0 +1,10 @@
+# Versions on Shan's laptop (Python 3.13.7), 2026-12-18. The first four: the view. The rest: the dry run (the state
+# machine, plate solvers and search server of mikeireland/pyxis).
+aiohttp==3.14.5
+pyzmq==27.3.0
+numpy==2.3.3
+opencv-python==5.1.0.95
+astropy==8.0.3
+astroquery==0.4.12
+pytomlpp==1.1.0
+matplotlib==3.10.6
