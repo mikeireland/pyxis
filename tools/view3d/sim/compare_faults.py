@@ -16,7 +16,9 @@ carry   20 s after the light is in the fibre: somebody picks Sinistra up, turns 
 lift    20 s after the light is in the fibre: Sinistra lifted roughly for 6 s (its controller stops: the accelerometer
         readings make no sense) and put down 3 deg turned
 
-Whether the light is in the fibre is the simulated truth (world.in_fibre), the same for both programs. Prints one
+Whether the light is in the fibre is the simulated truth (world.in_fibre), the same for both programs. A time to the
+fibre is when the light went in and was still in 20 s later (first_back_s: when it was first in for 5 s, if that was
+earlier: the scan for the fibre passing over it, or the star back for a while before a new search). Prints one
 JSON line at the end. Never talks to real robots: world.py refuses lab addresses (127.0.0.1 only).
 """
 import json
@@ -70,6 +72,16 @@ def wait_fibre(w, until):
     return None
 
 
+def back_for_good(w, until):
+    """(first, good): when the light first went in for 5 s, and when it went in and was still in 20 s later, or None.
+    They differ when the light comes and goes: the scan for the fibre can pass over it for 5 s, and after a lift the
+    autopilot's tracking brings the star back before its new search moves it out again."""
+    first = good = wait_fibre(w, until)
+    while good is not None and light(w, 20.0) < 0.15:
+        good = wait_fibre(w, until)
+    return first, good
+
+
 def searching(w):
     r = w.ask(w.fs_port, "FS.status", 1000)
     return isinstance(r, dict) and r.get("state") == "SEARCHING"
@@ -121,11 +133,13 @@ def main():
                     time.sleep(1.0)
                     w.spawn("fsm")
                 t1 = time.time()
-                got = wait_fibre(w, t0 + LIMIT_S)
+                first, got = back_for_good(w, t0 + LIMIT_S)
+                if first is not None:
+                    out["first_back_s"] = round(first - t1, 1)
                 out["fibre_after_disturbance_s"] = None if got is None else round(got - t1, 1)
                 out["fibre_at_s"] = None if got is None else round(got - t0, 1)
         else:
-            got = wait_fibre(w, t0 + LIMIT_S)
+            first, got = back_for_good(w, t0 + LIMIT_S)
             out["fibre_at_s"] = None if got is None else round(got - t0, 1)
             if what in ("carry", "lift") and got is not None:
                 time.sleep(20.0)
@@ -137,7 +151,9 @@ def main():
                 t1 = time.time()
                 time.sleep(5.0)
                 out["light_just_after_carry"] = round(light(w, 2.0), 2)
-                back = wait_fibre(w, t1 + 400.0)
+                first, back = back_for_good(w, t1 + 400.0)
+                if first is not None:
+                    out["first_back_s"] = round(first - t1, 1)
                 out["fibre_after_disturbance_s"] = None if back is None else round(back - t1, 1)
         if out.get("fibre_at_s") is not None or out.get("fibre_after_disturbance_s") is not None:
             out["light_at_end"] = round(light(w, 10.0), 2)
