@@ -108,6 +108,13 @@ const EXACT = {
   'checking': '检查', 'stopping the old star': '停掉原来那颗星',
   'stopped from the window': '在窗口里按了停止', 'emergency stop pressed': '按了急停', 'the panel stopped running': '面板停了',
   'ended by the emergency stop': '急停结束了它',
+  // the Robots panel: Stop of one robot and the jog (view_command.py, 2026-12-20)
+  'bad robot': '机器人名字不对', 'bad jog': '点动的参数不对', 'Released': '松手了', 'Not connected': '没连上',
+  'Jog from this window is off (allow_jog = false in view3d_config.toml)': '这个窗口的点动功能关着（view3d_config.toml 里 allow_jog = false）',
+  'No jog: the addresses of the robots cannot be read': '不能点动：读不到机器人的地址',
+  'No jog: no robot or no speed for it in the config': '不能点动：配置里没有能点动的机器人或速度',
+  'Another jog is still on': '另一个点动还没结束', 'emergency stop': '急停', 'Stop pressed': '按了停', 'Track pressed': '按了跟踪',
+  'the command program is closing': '命令程序正在关闭', 'not confirmed yet': '还没确认',
   // the baseline box
   'not a number': '不是数字', '0.5 to 2.5 m': '要在 0.5 到 2.5 米之间',
 };
@@ -179,6 +186,25 @@ const PAT = [
   [/^The state program runs in (\S+) mode, not (\S+)$/, m => `状态程序在 ${m[1]} 模式，不是 ${m[2]}`],
   [/^Not allowed: (.+)$/, m => `不允许：${tr(m[1])}`],
   [/^Not started: (.+) while it was being prepared$/, m => `没启动：准备的时候${tr(m[1])}`],
+  // the Robots panel (2026-12-20)
+  [/^Stopped (\S+)$/, m => `${m[1]} 停了`],
+  [/^(\S+) stopped from the window$/, m => `在窗口里按了停 ${m[1]}`],
+  [/^(\S+)'s robot control does not answer$/, m => `${m[1]} 的机器人控制不回话`],
+  [/^(\S+)'s robot control did not answer the jog command$/, m => `${m[1]} 的机器人控制没回答点动命令`],
+  [/^(\S+) is levelling or turning to its star: wait until it tracks$/, m => `${m[1]} 正在调平或转向星：等它开始跟踪`],
+  [/^(\S+) is in ROBOT_TRACK but not in the closed loop$/, m => `${m[1]} 处于 ROBOT_TRACK，但不在闭环里`],
+  [/^(\S+)'s control loop is idle: Track starts it$/, m => `${m[1]} 的控制循环空闲：按跟踪会启动它`],
+  [/^(\S+) is in (\S+|state \S+): it cannot be jogged now$/, m => `${m[1]} 处于 ${m[2].replace('state ', '状态 ')}：现在不能点动`],
+  [/^(\S+): the link to its motor board is not ok$/, m => `${m[1]} 和电机板的连接不正常`],
+  [/^Pupil alignment is moving (\S+)$/, m => `光瞳对准正在挪动 ${m[1]}`],
+  [/^(\S+) is being moved to a distance$/, m => `${m[1]} 正在走到指定距离`],
+  [/^(\S+) does not say how high it is$/, m => `${m[1]} 没说它有多高`],
+  [/^(\S+) is at the top \((\d+) mm\)$/, m => `${m[1]} 已经升到顶了（${m[2]} mm）`],
+  [/^no keep-alive from the page for ([\d.]+) s$/, m => `页面 ${m[1]} 秒没续期`],
+  [/^held for ([\d.]+) s: press again$/, m => `按住满 ${m[1]} 秒了：要接着挪就再按一次`],
+  [/^(\S+) stopped tracking$/, m => `${m[1]} 停止跟踪了`],
+  [/^(\S+)'s state changed$/, m => `${m[1]} 的状态变了`],
+  [/^Could not confirm that (\S+) stopped: look at it$/, m => `没能确认 ${m[1]} 停住了：去看一下`],
 ];
 
 export function tr(s) {

@@ -10,6 +10,7 @@ started goes on under its guard (track_guard.py), which still ends it on an emer
     --no-window                               do not open Chrome (tests)
 
 A program that ends by itself is started again after 3 s (then 6, 12 ... up to 60 s); the others go on as they are.
+Before the programs are ended, the command program is asked to let go of a jog that may be going on (/jog_stop).
 Everything they print goes to logs/<program>_<date>.txt. A fresh random token for the command program is made at
 every start and given only to the page and the command program.
 """
@@ -81,6 +82,22 @@ class Child:
                 self.proc.kill()
 
 
+def let_go_jog(cmd_port, state_port, token):
+    """2026-12-20: before the programs are ended, ask the command program to let go of a jog that may be going on
+    (zero velocity). On Windows terminate() ends it outright, before its own let-go on closing can run; the page's
+    let-go may not have gone out when its window closed. Token and origin as the page's; 2 s at most; a command
+    program that is already gone is simply gone."""
+    import json
+    import urllib.request
+    req = urllib.request.Request("http://127.0.0.1:%d/jog_stop" % int(cmd_port), data=json.dumps({"token": token}).encode(),
+                                 method="POST", headers={"Content-Type": "text/plain", "Origin": "http://127.0.0.1:%d" % int(state_port)})
+    try:
+        with urllib.request.urlopen(req, timeout=2.0) as r:
+            return json.loads(r.read().decode("utf-8"))
+    except Exception:
+        return None
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--config")
@@ -128,6 +145,8 @@ def main(argv=None):
     except KeyboardInterrupt:
         pass
     finally:
+        if any(k.name == "view_command" for k in kids):
+            let_go_jog(ports.get("command", 8772), ports.get("state", 8770), env["PYXIS_VIEW_TOKEN"])
         for k in kids:
             k.stop()
 

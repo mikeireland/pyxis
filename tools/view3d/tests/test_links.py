@@ -3,7 +3,9 @@
     python tests/test_links.py          (about 1 minute)
 
 1. The state program and the camera program can send only the commands on their lists (plan 4.1): every command that
-   would move, stop, start or set something is refused before it leaves this PC.
+   would move, stop, start or set something is refused before it leaves this PC. The command program's jog list
+   (2026-12-20, JOG_COMMANDS): X, Y or Z, one at a time, at most 5 mm/s, with RC.track or RC.translate; RC.stop,
+   RC.status, RC.get_movement; nothing else.
 2. On the simulated Pyxis: when Sinistra's robot control stops answering, the view says 'no reply' within 2 s, and
    Navis is not affected; when it answers again, it is back.
 3. A recording reads back as it was written.
@@ -60,6 +62,22 @@ CAMERA_REFUSED = ["FI.start 0,0", "FI.stop", "CM.enableLEDs 1", "RC.status", "FS
                   "FI.getlatestimage 1,0; FI.stop", "FI.getparams"]
 
 
+# the command program's jog (2026-12-20): only these, and the like with other velocities up to 5 mm/s
+JOG_OK = ["RC.status", "RC.get_movement", "RC.stop", "RC.track 1,0,-5.0,0,0,0,0,0", "RC.track 1,0,0,0,0,0,0,0",
+          "RC.track 1,1.0,0,0,0,0,0,0", "RC.track 1,0,0,3.0,0,0,0,0", "RC.translate 1,0,3.0,0,0,0,0,0",
+          "RC.translate 1,0,0,-3.0,0,0,0,0", "RC.translate 1,-5.0,0,0,0,0,0,0", "RC.translate 1,0,0,0,0,0,0,0",
+          "RC.translate 0,0,0,0,0,0,0,0"]
+JOG_REFUSED = ["RC.track 1,0,5.0,0,0,0,0,1", "RC.track 1,3.0,3.0,0,0,0,0,0", "RC.nudge 10,0,2", "RC.nudge 0,0,1",
+               "RC.track 1,0,50.0,0,0,0,0,0", "RC.track 1,0,5.1,0,0,0,0,0", "RC.track 1,0,-9.9,0,0,0,0,0",
+               "RC.track 1,0,5,0,0,0,0,0", "RC.track 1,0,1.25,0,0,0,0,0", "RC.track 0,0,0,0,0,0,0,0",
+               "RC.track 2,0,5.0,0,0,0,0,0", "RC.translate 1,0,0,0,0,0,3.0,0", "RC.translate 1,0,0,0,1.0,0,0,0",
+               "RC.translate 1,0,0,0,0,0,0,3.0", "RC.track 1,0,0,0,0,0,-3600,0", "RC.start", "RC.set_st 0",
+               "RC.set_st 1", "RC.set_gains 0,0,0,0", "RC.receive_AlignmentError 0, 0", "RC.receive_ST_angles 0.1,0,0",
+               "RC.set_el_90", "RC.disconnect", "RC.move_motor 1,100", "RC.status; RC.stop", "RC.stop\n",
+               "RC.stop ", "rc.stop", "RC.track 1,0,3.0,0,0,0,0,0\nRC.start", "stop_STprocess Sinistra", "FS.stop",
+               "CM.enableLEDs 0", "RC.resonance 1,0,3.0,0,0,0,0"]
+
+
 def echo_server():
     """A server that answers everything it gets, and keeps a list: to see what really left."""
     ctx = zmq.Context.instance()
@@ -109,6 +127,23 @@ def test_lists():
         except links.NotAllowed:
             print("      refused but should not be:", c)
     ok(n == len(CAMERA_OK), "camera program: %d of %d picture commands sent" % (n, len(CAMERA_OK)))
+    J = links.Link(("127.0.0.1", port), links.JOG_COMMANDS)
+    n, before = 0, len(seen)
+    for c in JOG_REFUSED:
+        try:
+            J.ask(c, timeout=0.5)
+            print("      sent but should not be:", repr(c))
+        except links.NotAllowed:
+            n += 1
+    ok(n == len(JOG_REFUSED) and len(seen) == before,
+       "jog (command program): %d of %d other commands refused, none reached the server" % (n, len(JOG_REFUSED)))
+    n = 0
+    for c in JOG_OK:
+        try:
+            n += J.ask(c, timeout=1.0) is not None
+        except links.NotAllowed:
+            print("      refused but should not be:", c)
+    ok(n == len(JOG_OK), "jog (command program): %d of %d jog commands sent" % (n, len(JOG_OK)))
 
 
 def test_no_reply():

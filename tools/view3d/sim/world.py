@@ -5,7 +5,8 @@ light in the fibre (2026-12-17). Never talks to the robots.
 Real code (from the repository this file is in): gui/fsm.py, plate_solver/run_plate_solver.py twice (with its
 simulated sky), fi_search/fi_search.py, tools/night/star_to_fibre.py.
 Simulated: the robot controllers with their motors (a port of robotThread.cpp / robotControllerServerFuncs.cpp,
-including the firmware's speed steps), target server, all cameras, the tip/tilt servo of the FI camera server, aux servers.
+including the firmware's speed steps and, from 2026-12-20, RC.get_movement), target server, all cameras, the tip/tilt
+servo of the FI camera server, aux servers.
 
 Where the star falls: pointing of Sinistra from its step counts -> pixel on its star tracker (sim_sky's own
 arithmetic) -> FI camera through a hidden linear relation. The fibre is not where the FI server's target is.
@@ -218,6 +219,26 @@ class RC(Server):
         with self.lk:
             return bool(np.any(np.abs(self.raw) > 40))
 
+    def set_height(self, mm):
+        """2026-12-20: the legs wound up by `mm` (from the bottom, as RC.get_movement's -z gives it) before the test
+        starts: the step counts of the three linear actuators and the true height together."""
+        with self.lk:
+            self.steps[3:6] = -mm / 39e-6       # 39e-6 mm per step
+            self.z_mm = float(mm)
+
+    def movement(self):
+        """RC.get_movement as robotControllerServerFuncs.cpp computes it from the step counts RC.status gives, the
+        origin at 0 (set_origin is never called here): x, y, z in mm, az and el in degrees. z falls as the legs rise:
+        -z is the GUI's "mm from bottom", and the same as z_mm."""
+        d = [int(v) for v in self.steps]
+        d[0] += int(round(self.hidden_yaw))     # as in RC.status
+        mm, cos30 = 295e-9 * 1000, 0.8660254037844386
+        return {"x": -mm * cos30 * (2.0 / 3) * d[1] + mm * cos30 * (2.0 / 3) * d[2],
+                "y": -mm * (2.0 / 3) * d[0] + mm * (1.0 / 3) * d[1] + mm * (1.0 / 3) * d[2],
+                "z": (d[3] + d[4] + d[5]) * 39e-6 / 3,
+                "az": (d[0] + d[1] + d[2]) * (295e-9 / 0.295 / (math.pi / 180 / 3600) / 3) / 3600.0,
+                "el": d[6] * 0.090 / 3600.0}
+
     def handle(self, m):
         c, a = m.split()[0][3:], args(m)
         with self.lk:
@@ -234,6 +255,8 @@ class RC(Server):
                         "gains": self.gains, "st_offsets": [self.az, self.alt], "offset_age_s": time.time() - self.t_off if self.t_off else -1.0,
                         "int_rates": [self.gains[2] * self.ys, self.gains[3] * self.es],
                         "nudge": {k: self.nudge[k] for k in ("active", "left", "count", "timeouts")}}
+            if c == "get_movement":
+                return self.movement()
             if c == "start":
                 self.state, self.on, self.fault = 1, True, ""
             elif c == "stop":

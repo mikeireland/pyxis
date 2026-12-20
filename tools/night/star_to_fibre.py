@@ -13,6 +13,9 @@ From a chosen star to its light in the fibre, one step after the other (2026-12-
     python star_to_fibre.py calibration                read-only: was the star tracker pixel measured again?
     python star_to_fibre.py calibration --save         make the new pixel the default (--discard, --undo)
     python star_to_fibre.py stop                       end everything, robots standing
+    python star_to_fibre.py stop --robot Sinistra      only the deputy: its pupil alignment, move to a distance,
+                                                       tracking and LED flash; Navis goes on tracking (2026-12-20)
+    python star_to_fibre.py stop --robot Navis         only Navis's tracking; the deputy goes on tracking and aligning
 
 Steps:
     robots   the control loops run, the readings make sense, the motors have power
@@ -1068,19 +1071,34 @@ def cmd_watch(night, args):
     return 0
 
 
-def cmd_stop(night):
-    """The last step first, so that nothing pushes a robot that has just been stopped."""
-    night.say("停下：搜索和粗锁、细锁、光瞳对准、两台的跟踪")
+def cmd_stop(night, only=None):
+    """The last step first, so that nothing pushes a robot that has just been stopped.
+
+    only (stop --robot NAME, 2026-12-20, for the 3-D view's Stop of one robot): the deputy, or Navis. The search and
+    the fine lock are stopped either way (the run cannot go on with one robot standing, and the search only works
+    while both track). Only the deputy: also its pupil alignment and any move to a set distance (each of their steps
+    would move it again), its tracking, and the LED flash; Navis goes on tracking. Only Navis: its tracking; the deputy
+    goes on tracking, and its pupil alignment and LEDs are left as they are."""
+    names = [n for n in night.robots if only in (None, n)]
+    deputy = only in (None, night.deputy)
+    if only is None:
+        night.say("停下：搜索和粗锁、细锁、光瞳对准、两台的跟踪")
+    elif deputy:
+        night.say("只停 %s：搜索和粗锁、细锁、它的光瞳对准和走距离、它的跟踪、LED 闪灯；Navis 不动，接着跟踪" % only)
+    else:
+        night.say("只停 Navis：搜索和粗锁、细锁、Navis 的跟踪；%s 不动，接着跟踪，它的光瞳对准和 LED 照旧" % night.deputy)
     night.say("搜索：%s" % night.ask("FS", "stop"))
     if night.lock_state()[1].get("flag"):
         night.say("细锁：%s" % night.ask("FI", "enable_tiptiltservo 0", SLOW_MS))
     bad = []
-    for command in ["stop_CMalign %s" % night.deputy, "stop_range %s" % night.deputy] + ["stop_STprocess %s" % n for n in night.robots]:
+    commands = ["stop_CMalign %s" % night.deputy, "stop_range %s" % night.deputy] if deputy else []
+    for command in commands + ["stop_STprocess %s" % n for n in names]:
         try:
             night.fsm(command)
         except StepFailed as error:
             bad.append(str(error))
-    for name, r in night.robots.items():
+    for name in names:
+        r = night.robots[name]
         # the state machine has sent RC.stop; look whether the robot stands, and stop it directly if not
         def standing():
             a = r.rc_status() or {}
@@ -1097,7 +1115,8 @@ def cmd_stop(night):
                 bad.append("%s 没有确认停下，去断电机电源" % name)
                 continue
         night.say("%s 停住了" % name)
-    night.ask("CM", "enableLEDs 0")
+    if deputy:
+        night.ask("CM", "enableLEDs 0")
     for text in bad:
         night.say("！" + text)
     return 1 if bad else 0
@@ -1130,7 +1149,9 @@ def main(argv=None):
     p = sub.add_parser("watch", help="read-only: one line every few seconds")
     p.add_argument("--every", type=float, default=5.0)
     p.add_argument("--seconds", type=float, default=0.0, help="stop after this long (0: until interrupted)")
-    sub.add_parser("stop", help="end everything, robots standing")
+    p = sub.add_parser("stop", help="end everything, robots standing")
+    p.add_argument("--robot", choices=["Navis", "Sinistra", "Dextra"],
+                   help="stop only this robot: Navis, or the deputy (--deputy); the search and the fine lock stop too")
     p = sub.add_parser("calibration", help="the star tracker pixel measured on the sky (without option: only show it)")
     p = p.add_mutually_exclusive_group()
     p.add_argument("--save", action="store_true", help="make the new pixel the default for the next searches")
@@ -1138,9 +1159,13 @@ def main(argv=None):
     p.add_argument("--undo", action="store_true", help="back to the default before the last one saved")
     args = parser.parse_args(argv)
     for name, value in (("target", None), ("name", None), ("exposure", 20.0), ("gain", 24.0), ("rings", "4,8,13"),
-                        ("place_wait", PLACE_WAIT_MIN), ("progress", None), ("max_turn", 45.0)):
+                        ("place_wait", PLACE_WAIT_MIN), ("progress", None), ("max_turn", 45.0), ("robot", None)):
         if not hasattr(args, name):
             setattr(args, name, value)
+    if args.robot and args.robot not in ("Navis", args.deputy):
+        # before anything is sent: a robot of this run, or nothing
+        print("--robot %s：这次的副镜是 %s，只能单独停 Navis 或 %s。什么都没发。" % (args.robot, args.deputy, args.deputy), flush=True)
+        return 2
     night = Night(load_setup(), args)
     if args.command == "status":
         return cmd_status(night)
@@ -1150,7 +1175,7 @@ def main(argv=None):
         return cmd_watch(night, args)
     if args.command == "calibration":
         return cmd_calibration(night, args)
-    return cmd_stop(night)
+    return cmd_stop(night, args.robot)
 
 
 if __name__ == "__main__":

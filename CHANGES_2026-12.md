@@ -901,6 +901,72 @@ Tested offline only (simulated robots; not on the real robots):
 To use it: `git pull` on Navis and restart `fsm.py` (the main part); start the GUI on the control PC again.
 `star_to_fibre.py` is read afresh at each run.
 
+## 7r. Robot View: Stop for all robots or one at any time, and the X, Y, Z jog of Sinistra (20 December)
+
+The window's only Stop showed while a run started from it went on. After a run (light in the fibre, or failed) both
+robots go on tracking, and a switch to a star more than 3° away asks for a Stop first: neither had a button, so it took
+`star_to_fibre.py stop` in a terminal or the GUI. Sinistra could be moved into its box only by hand or with the GUI's
+X, Y and Z buttons.
+
+**Robots panel (`tools/view3d/web/js/motion.js`, new)**, on the left above the camera strip, whenever the command program
+runs (never in a replay): *Stop all robots* (the card's Stop, also with no run), a *Stop* on each robot's row, and the
+jog of Sinistra. The card shows its Stop while any robot tracks. The jog moves only while a button is held with the
+mouse: X (forward), Y (left), Z (up) at 1, 3 or 5 mm/s (Z at most 3); arrows X+ and Y+ on Sinistra in the 3-D view
+while the mouse is over the buttons (not when its heading is not known). The page lets go on the mouse button going
+up anywhere, the window losing the focus or being hidden or closed, old frames, an emergency stop, or the buttons
+greying out; it greys them out, with the reason under them, for the same reasons the command program refuses.
+
+**`tools/night/star_to_fibre.py stop --robot NAME`**: Sinistra: its tracking, pupil alignment, move to a distance and
+LEDs; Navis goes on tracking. Navis: its tracking; Sinistra goes on tracking, its alignment and LEDs as they were. The
+search and the fine lock stop in both cases. Another deputy than this run's: refused, nothing sent.
+
+**Command program (`tools/view3d/view_command.py`)**: `/stop` takes a robot; `/jog` and `/jog_stop` (new). The jog
+commands go straight to Sinistra's robot control through an allow-list (`links.JOG_COMMANDS`: `RC.status`,
+`RC.get_movement`, `RC.stop`, `RC.track`/`RC.translate 1,x,y,z,0,0,0,0` with one axis at most 5 mm/s, the
+`RC.translate 0,...` that ends the GUI's jog). Tracking in the closed loop: `RC.track` (it goes on tracking, as the
+GUI's buttons since 7p); standing in ROBOT_TRANSLATE: `RC.translate`; anything else is refused (levelling or turning,
+ROBOT_TRACK outside the closed loop, control loop idle, alignment or a move to a distance at work, Z at the top 40 mm
+going up, the panel not running, an emergency stop, Track or Stop on its way). Let go: zero velocity, then the state
+read again; a robot that somebody stopped meanwhile is not set tracking again. It lets go by itself with no keep-alive
+from the page for 1 s, after 20 s held, when Sinistra's state changes (a Stop from anywhere, lifted), on the emergency
+stop, Track, Stop, and when it closes (SIGINT/SIGTERM, atexit; `start_view.py` and `dry_run.py` ask `/jog_stop` before
+they end it, as Windows' terminate() kills it outright). Every command sent is in its log.
+
+**Switched off on the real robots**: `allow_jog = false` in `view3d_config.toml` (new `[jog]` section for robots, speeds,
+Z limits, time-outs); the dry run and the tests (`--fake`) always have it. Stop is not switched off.
+
+**Simulation**: `sim/world.py` answers `RC.get_movement` as the robot controller does (from the step counts);
+`dry_run.py --near` starts Sinistra 60 mm beyond the edge of the camera's view, to be jogged in.
+
+What changes for the operator: Stop is always in the window, for both robots or one. The jog does not work on the
+real robots until `allow_jog = true` is set; first use: 1 mm/s on each axis while not tracking, check that it moves as
+the arrows show and stands when let go; then while tracking; the emergency stop at hand.
+
+Known limits: the robot controller has no time-out for a velocity: a command program killed outright, a PC that loses
+power, or the network lost while a button is held leave Sinistra moving at the last speed (as with the GUI); the
+emergency stop then. Z has an upper limit only, from the step counts (as the GUI). A Stop of one robot starts a python
+process (1 to 2 s), as the old Stop; the jog's zero does not.
+
+Tested offline only (simulated robots; not on the real robots), all of it on Linux (in the cloud):
+- `sim/test_chain.py single` (new, 19 checks): stop --robot Sinistra / Navis stop that robot only and leave the other
+  tracking; the run brings it back; a robot of another run refused with nothing sent. On master 3ef160c: 11 fail.
+- `tests/test_jog_command.py` (new, 68 checks): refusals before any robot command, allow_jog = false, RC.translate and
+  RC.track there and back, the keep-alive, 20 s held, Z top, emergency stop, somebody else's RC.stop, a lift, Stop during
+  a jog, the whole chain with Sinistra jogged into the camera's view (the run went on by itself to the end of the
+  alignment, both tracking throughout), SIGTERM during a jog.
+- `tests/test_motion_panel.py` (new, headless Chrome, real mouse events, 61 checks): layout at 1366 x 768 and
+  1920 x 1080 in both languages, Stop all / Stop Sinistra / Stop Navis, 40 of 40 presses, Y+ held 1.5 s and standing
+  within 0.1 s of the release, also when the mouse leaves the button, the window loses the focus, the page is hidden,
+  the buttons grey out; speeds; arrows against `geometry.body_to_world` (0.0° off); Chinese; a replay; #offline.
+- `tests/test_links.py` (45 jog commands allowed or refused), `tests/test_i18n_table.py` (206 texts, 39 new).
+- Also passed, as many checks as on master 3ef160c: `sim/test_jog.py`, `sim/test_chain.py stopped operator manual` and
+  `chain faults elevation far calibration early`, `tests/test_command.py`, `tests/test_stop_switch.py`,
+  `tests/test_card_clicks.py`, `tests/test_page.py`, and `tests/test_lang.py` parts 1 and 2 (the dry run in Chinese,
+  the new panel included). `dry_run.py --near` by hand (headless): Sinistra jogged into view with Y -, the run went on
+  by itself to the fibre, then Stop Sinistra, then Ctrl+C while a jog was held: the zero went out before the end.
+
+To use it: `git pull` on the control PC, close the Robot View and open it again. Nothing on the robots.
+
 ## 8. Still open / not verified
 
 - The closed loop ran on Navis and Sinistra on 9 December with proportional gains only. The PI loop of 7j has
@@ -918,6 +984,8 @@ To use it: `git pull` on Navis and restart `fsm.py` (the main part); start the G
 - 7q (nothing pushes a stopped deputy) needs `fsm.py` on Navis pulled and restarted. Until then the new GUI's Stop stops
   the alignment through the old state machine's `stop_CMalign`, but a panel's stop, `RC.stop`, `stop_STprocess` or a lift
   leave it pushing the deputy (a run of the new `star_to_fibre.py` stops it after some 3 s).
+- 7r: the Robot View's jog has not moved a real robot yet; it stays off (`allow_jog = false`) until it is switched on
+  for a first try at 1 mm/s. The Stop of one robot has not been used on the real robots either.
 
 ## Checklist for the next motion / on-sky test
 

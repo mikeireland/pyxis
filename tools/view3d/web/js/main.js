@@ -7,6 +7,7 @@ import { Stages } from './stages.js';
 import { drawSearch, drawFiber } from './plots.js';
 import { Cams } from './cams.js';
 import { Picker } from './pick.js';
+import { Motion } from './motion.js';
 import { altaz, fmtTime, fmtMin, minutesLeft, site } from './astro.js';
 import { T, tr, lang, setLang, onLang } from './i18n.js';
 
@@ -36,7 +37,11 @@ class Link {
 }
 const link = new Link();
 const picker = new Picker($('card'), link, () => frame);
-window.PYXIS = { get frame() { return frame; }, scene: S, robots, picker, get sky() { return sky; }, get lang() { return lang; } };   // for the tests
+// 2026-12-20: the Robots panel, Stop and the X/Y/Z jog; the frame counts as fresh as the grey 'Not connected' says
+const fresh = () => !!(frame && link.open && performance.now() - gotAt < 3000);
+const motion = new Motion($('motion'), picker, () => frame, robots, fresh);
+picker.onCommand = () => motion.update();
+window.PYXIS = { get frame() { return frame; }, scene: S, robots, picker, motion, get sky() { return sky; }, get lang() { return lang; } };   // for the tests
 
 // ------------------------------------------------------------------ English / 中文 (i18n.js)
 // the choice is kept by the state program (saved.json); ?lang= in the address wins and is not saved
@@ -57,6 +62,7 @@ onLang(() => {
   builtKey = ''; lastSkyT = 0;           // the drawings with words are made again
   S.relabel(); if (cams) cams.relabel();
   picker.lastInfo = null; picker.lastBar = null; picker.render();
+  motion.update();
   if (frame) onFrame();
 });
 if (urlLang) setLang(urlLang);
@@ -113,6 +119,7 @@ function onFrame() {
   drawFiber($('plotFiber'), f);
   if (!cams && f.cams_port) { cams = new Cams($('strip'), $('big'), f.cams_port); cams.marksFor = camMarks; }
   if (picker.star) picker.render();
+  motion.update();
 }
 
 // marks over the large pictures, from the frame (sensor pixels; the camera program knows the binning)
@@ -144,6 +151,7 @@ function camMarks(name) {
 
 setInterval(() => { if (cams) cams.poll(); }, 1000);
 setInterval(() => { if (frame) picker.pollCommand(frame.cmd_port); }, 1000);
+setInterval(() => motion.update(), 250);          // also when no frame comes: an old frame lets go of a jog
 setInterval(() => { if (picker.star && frame) picker.ask(); }, 3000);
 
 // ------------------------------------------------------------------ drawing, about 60 times a second
@@ -216,13 +224,14 @@ search.oninput = () => {
   sugSel = 0;
   sug.innerHTML = sugList.length ? sugList.map((s, i) => '<div class="' + (i === sugSel ? 'sel' : '') + '" data-i="' + i + '">' + s.name + ' <span class="legend">' + s.mag + '</span></div>').join('')
     : (q ? '<div class="legend">' + T('Not in the local list. Ask Claude to look it up in SIMBAD.', '本地星表里没有。让 Claude 去 SIMBAD 查。') + '</div>' : '');
+  $('controls').classList.toggle('suggesting', !!sug.innerHTML);
 };
 search.onkeydown = e => {
   if (e.key === 'ArrowDown') { sugSel = Math.min(sugList.length - 1, sugSel + 1); search.oninput(); e.preventDefault(); }
   if (e.key === 'ArrowUp') { sugSel = Math.max(0, sugSel - 1); search.oninput(); e.preventDefault(); }
-  if (e.key === 'Enter' && sugList[sugSel]) { picker.open(sugList[sugSel]); sug.innerHTML = ''; }
+  if (e.key === 'Enter' && sugList[sugSel]) { picker.open(sugList[sugSel]); sug.innerHTML = ''; $('controls').classList.remove('suggesting'); }
 };
-sug.onclick = e => { const i = e.target.closest('[data-i]'); if (i) { picker.open(sugList[+i.dataset.i]); sug.innerHTML = ''; } };
+sug.onclick = e => { const i = e.target.closest('[data-i]'); if (i) { picker.open(sugList[+i.dataset.i]); sug.innerHTML = ''; $('controls').classList.remove('suggesting'); } };
 
 // ------------------------------------------------------------------ pointing at stars
 const canvas = S.renderer.domElement;

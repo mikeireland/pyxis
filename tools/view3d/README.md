@@ -43,3 +43,54 @@ the coarse metrology camera on Navis sees both its LEDs (the dashed box). The ba
 After that, alignment, spiral search, fine lock and fibre run by themselves. The run's own words (in Chinese) are in
 `logs/track_*.txt`, and why it stopped shows on the card. `python dry_run.py` shows all of it on the simulated robots:
 press Enter in its console when the bar asks for the deputy.
+
+## The Robots panel: Stop and the X, Y, Z jog (20 December 2026)
+
+A panel on the left, above the camera strip, always there while the command program runs (not in a replay).
+
+**Stop**, at any time, with or without a run from this window, nothing to confirm:
+- *Stop all robots* ends a run started from this window and runs `star_to_fibre.py stop`: both robots stop
+  (`RC.stop`), the state machine's processes, pupil alignment, move to a distance, the spiral search and the fine lock
+  stop, the deputy's LEDs go off. It is the same Stop as the card's and the bottom bar's.
+- *Stop* on a robot's row runs `star_to_fibre.py stop --robot NAME`. Sinistra: its tracking, pupil alignment, move to a
+  distance and LEDs, plus the search and the fine lock; Navis goes on tracking. Navis: its tracking, plus the search and
+  the fine lock; Sinistra goes on tracking, its alignment and LEDs as they were (it reports the LEDs lost once Navis has
+  drifted off; Stop all stops everything). A run started from this window ends in both cases.
+- The card shows Stop while any robot tracks, also when no run goes on.
+
+**The jog** moves Sinistra along its own X (forward), Y (left) or Z (up), at 1, 3 or 5 mm/s (Z at most 3 mm/s), only
+while a button is held down with the mouse. Hold the mouse over the buttons and arrows X+ and Y+ show on Sinistra in
+the 3-D view (not when its heading is not known). While Sinistra tracks in the closed loop it is jogged with `RC.track`
+and goes on tracking, as with the GUI's buttons; standing (`ROBOT_TRANSLATE`), with `RC.translate`, as the GUI.
+- Let go: zero velocity at once (the GUI's commands back), then the robot's state is read again. Also when the mouse
+  button goes up anywhere, the window loses the focus or is hidden or closed, the frames stop, an emergency stop shows,
+  or the buttons grey out.
+- The command program gives up by itself: no keep-alive from the page for 1 s, a press held for 20 s (press again),
+  Sinistra's state changing (somebody's Stop, lifted), the emergency stop, Track or Stop pressed, the command program
+  closing (`start_view.py` and `dry_run.py` ask it to let go before they end it).
+- Greyed out, with the reason under it: `allow_jog = false`, the panel not running, an emergency stop, a Track or Stop
+  from this window on its way, Sinistra not answering or its motor board link not ok, levelling or turning to its star,
+  in `ROBOT_TRACK` outside the closed loop, its control loop idle, pupil alignment or a move to a distance moving it,
+  Z at the top (40 mm, as the GUI) going up. Never Navis, no turn or tilt, no keys.
+- The commands go straight from the command program to Sinistra's robot control, through an allow-list
+  (`links.JOG_COMMANDS`: `RC.status`, `RC.get_movement`, `RC.stop`, `RC.track`/`RC.translate 1,x,y,z,0,0,0,0` with one
+  axis at most 5 mm/s, `RC.translate 0,...`). Everything sent is in `logs/view_command_<date>.log`.
+- The robot controller has no time-out of its own: a command program killed outright, a PC that loses power or its
+  network while a button is held leaves Sinistra moving at the last speed (as with the GUI). The emergency stop is
+  the way out then.
+
+Switched off on the real robots until Shan switches it on: `allow_jog = false` in `view3d_config.toml`; the dry run
+and the tests (`--fake`) always have it. Settings in `[jog]`: `robots`, `speeds_mm_s`, `default_mm_s`, `z_max_mm_s`,
+`z_top_mm`, `hold_timeout_s`, `max_hold_s`.
+
+The command program (127.0.0.1 only, the page's token and origin):
+
+| request | what it does |
+|---|---|
+| `POST /stop {"robot"?}` | Stop all, or one robot (`Navis` or the deputy) |
+| `POST /jog {"id", "robot", "axis", "dir", "speed"}` | the first request with an id starts a jog, the same id every 0.2 s keeps it going |
+| `POST /jog_stop {"id"?}` | let go (without id: any jog) |
+| `POST /status` | as before, plus `stop_robots` and `jog` (allowed or why not, speeds, the jog going on, how the last one ended) |
+
+`python dry_run.py --near` starts Sinistra only 60 mm beyond the edge of the camera's view, to try the jog: when the
+bar asks for Sinistra, choose 5 and hold Y - about 12 s; the run goes on by itself.

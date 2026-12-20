@@ -9,8 +9,10 @@ chain runs (2026-12-18): the robots of the simulation turn and track it; then th
 Sinistra has been put where Navis's camera sees its LEDs (it starts out of view). Press Enter in this console for
 that: it stands for people lifting Sinistra, carrying it into its box and setting it down a little turned; it stops
 tracking when it is lifted and tracks again by itself. Then alignment, spiral search, fine lock and fibre follow, and
-the window shows them. With --placed, Sinistra starts in view and nothing waits. The environment for star_to_fibre.py
-is also written to logs/dry_run_env.json.
+the window shows them. With --placed, Sinistra starts in view and nothing waits. With --near (2026-12-20), Sinistra
+starts only 60 mm beyond the edge of the camera's view: hold Y - in the window's Robots panel (about 12 s at 5 mm/s)
+until the LEDs are seen, and the run goes on by itself, as on the night with the jog; Enter still carries it in. The
+environment for star_to_fibre.py is also written to logs/dry_run_env.json.
 
 Closing the window (or this console) ends everything. No real robot is asked anything: world.py refuses lab addresses, and the view's
 programs run with --fake (127.0.0.1 only).
@@ -30,7 +32,7 @@ sys.path.insert(0, HERE)
 import fakes    # noqa: E402
 import links    # noqa: E402
 import procs    # noqa: E402
-from start_view import CHROME  # noqa: E402
+from start_view import CHROME, let_go_jog  # noqa: E402
 
 JOB = procs.job(kill_on_close=True, breakaway_ok=True)
 LOGS = os.path.join(HERE, "logs")
@@ -82,8 +84,11 @@ def main():
     no_window = "--no-window" in sys.argv
     say("starting the simulated Pyxis ...", "正在启动假的 Pyxis（模拟机器人）……")
     W = fakes.world()
+    near = "--near" in sys.argv
     if "--placed" not in sys.argv:
-        W.cm.offset[1] = -900.0         # Sinistra out of the view of the camera on Navis, as before it is put in place
+        # Sinistra out of the view of the camera on Navis, as before it is put in place; --near: 60 mm beyond the edge
+        # of its view (400 mm sideways), to be jogged in from the window
+        W.cm.offset[1] = -460.0 if near else -900.0
     for p in W.proc.values():
         procs.put_in(JOB, p)
     P = fakes.FakePanel(W)
@@ -123,13 +128,18 @@ def main():
             "2. The robots turn and track (about 30 s). Then the bar at the bottom asks you to move Sinistra into its box.\n"
             "3. Press Enter HERE: that stands for lifting Sinistra, carrying it into its box and setting it down. It tracks\n"
             "   again by itself, then alignment, spiral search, fine lock and fibre follow (about 5 minutes).\n"
-            "Close the window to end everything. The button at the top right of the window switches English / 中文.\n",
+            "Close the window to end everything. The button at the top right of the window switches English / 中文.\n"
+            + ("--near: Sinistra starts only 60 mm out of the camera's view. Instead of Enter, you can move it in from the\n"
+               "window: in the Robots panel on the left, choose 5 and hold Y - (about 12 s) until the bar at the bottom\n"
+               "no longer asks for it; the run goes on by itself.\n" if near else ""),
             "\nDRY RUN：全是模拟的机器人，不会问任何真机器人。\n"
             "1. 在三维窗口左上角的星名框里打 Test，选 'Test star'，点“跟踪这颗星，导入光纤”。\n"
             "2. 两台转向、跟踪（大约 30 秒）。然后窗口下面的提示条会请你把 Sinistra 挪到虚线框里。\n"
             "3. 在这个黑色窗口里按回车：代表把 Sinistra 抬起来、搬进框里、放下。它会自己重新跟踪，\n"
             "   然后光瞳对准、螺旋搜索、细锁、找光纤依次自动完成（大约 5 分钟）。\n"
-            "关掉三维窗口就全部结束。窗口右上角的按钮可以切换 English / 中文。\n")
+            "关掉三维窗口就全部结束。窗口右上角的按钮可以切换 English / 中文。\n"
+            + ("--near：Sinistra 开始时只在相机视野外 60 mm。除了按回车，也可以在窗口里把它挪进去：左边“机器人”\n"
+               "面板里选 5，按住 Y −（大约 12 秒），直到下面的提示条不再叫你摆放；程序会自己接着做。\n" if near else ""))
     if sys.stdin is not None:
         # Enter carries Sinistra in: typed in this console, or written by a test (tests/test_lang.py)
         threading.Thread(target=carry_in, args=(W,), daemon=True).start()
@@ -155,6 +165,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        let_go_jog(cmd_port, sport, token)      # a jog going on: zero velocity before the programs are ended
         for k in kids:
             k.kill()
         W.stop()

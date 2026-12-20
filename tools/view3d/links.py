@@ -1,8 +1,10 @@
 """Talking to the Pyxis servers: addresses, one request at a time, and this program's own list of allowed commands.
 
 Written after pyxis_panel/net.py (Setup, Link), which is not imported: that folder stays untouched.
-Every command goes through allowed(): anything that is not on the list below is refused before it is sent,
-so this program cannot make a robot move, whatever a bug or a page asks for.
+Every command goes through the list its Link was made with: anything that is not on it is refused before it is sent.
+The state program and the camera program have lists that only read, so they cannot make a robot move, whatever a
+bug or a page asks for. The command program (view_command.py) has one more list from 2026-12-20, JOG_COMMANDS: the
+X, Y, Z jog of the Robots panel, the only robot commands it sends itself (Track and Stop go through star_to_fibre.py).
 """
 import json
 import os
@@ -25,6 +27,34 @@ STATE_COMMANDS = re.compile(
 
 # The picture program (view_cams.py): only the cameras' status and their latest picture.
 CAMERA_COMMANDS = re.compile(r"^((CST|FST|CM|FI|SC)\.status|(CST|FST|CM|FI|SC)\.getlatestimage \d+,\d+)$")
+
+
+# The command program's jog (view_command.py, 2026-12-20), and nothing else: the status, the height
+# (RC.get_movement), RC.stop, and a translation along one of X, Y, Z (the first three velocity fields) with RC.track
+# (the robot tracks and goes on tracking) or RC.translate, written as the GUI writes them (str(float)), at most
+# HARD_MAX_MM_S, the rest zero; and the GUI's command after a translation (RC.translate 0,...). No turning, no tilting.
+HARD_MAX_MM_S = 5.0
+_V = r"(0|-?\d\.\d)"          # 0, or one digit and one decimal: how -5.0 ... 5.0 are written
+
+
+class _JogCommands(object):
+    """Like a compiled pattern (match), with two more conditions the pattern cannot say well: at most one of the
+    three velocities is not zero, and none is above HARD_MAX_MM_S (fixed here: no config can raise it)."""
+    pattern = re.compile(r"^(RC\.status|RC\.get_movement|RC\.stop"
+                         r"|RC\.(track|translate) 1,%s,%s,%s,0,0,0,0"
+                         r"|RC\.translate 0,0,0,0,0,0,0,0)$" % (_V, _V, _V))
+
+    def match(self, command):
+        m = self.pattern.fullmatch(command)       # also no newline at the end
+        if m is None or m.group(2) is None:
+            return m
+        v = [float(m.group(k)) for k in (3, 4, 5)]
+        if sum(1 for x in v if x != 0.0) > 1 or max(abs(x) for x in v) > HARD_MAX_MM_S:
+            return None
+        return m
+
+
+JOG_COMMANDS = _JogCommands()
 
 
 class NotAllowed(Exception):

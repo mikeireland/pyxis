@@ -16,6 +16,9 @@ early      (2026-12-18) the deputy lifted while it turns to the star, before the
 stopped    (2026-12-18) nothing moves a deputy that somebody has stopped: its pupil alignment used to translate it on and
            on (Stop pressed after the run, lifted, Stop pressed while a run waits for the alignment); the state machine
            now stops the alignment by itself, the run ends and says why, and the same command brings it back
+single     (2026-12-20) stop --robot NAME, the 3-D view's Stop of one robot: the deputy alone (its pupil alignment, move
+           to a distance, tracking and LEDs; Navis goes on tracking), Navis alone (the deputy goes on tracking and
+           aligning), both as before, and a robot that is not in this run (nothing sent at all)
 """
 import json
 import math
@@ -535,11 +538,93 @@ def stopped():
         w.stop()
 
 
+def single():
+    w = begin()
+    try:
+        ra, dec = w.star
+        s, nav = w.rc["Sinistra"], w.rc["Navis"]
+
+        def still(robot, seconds):
+            """How far the robot moved in `seconds` (mm sideways and up, and step counts of its turn and goniometer)."""
+            y0, z0, a0 = robot.y_mm, robot.z_mm, robot.angles()
+            time.sleep(seconds)
+            return max(abs(robot.y_mm - y0), abs(robot.z_mm - z0)), max(abs(p - q) for p, q in zip(a0, robot.angles()))
+
+        def searching():
+            return bool((w.ask(w.fs_port, "FS.status") or {}).get("running"))
+
+        # 1. the deputy alone, while the search holds the star and the pupil alignment is on
+        code, _ = tool(w, "run", "--target", "%.5f,%.5f" % (ra, dec), "--go", "--to", "search", quiet=True)
+        check(code == 0 and fsm_process(w, "CM") == "TRACKING" and searching() and w.cm.flash,
+              "ready: search holding, pupil alignment and LEDs on (exit %s)" % code)
+        if code:
+            return
+        code, text = tool(w, "stop", "--robot", "Sinistra")
+        check(code == 0 and "只停 Sinistra" in text, "stop --robot Sinistra: exit %s" % code)
+        check(s.state == 2 and s.st == 0 and not any(s.vel[k] for k in ("x", "y", "z", "yaw", "el")),
+              "Sinistra: ROBOT_TRANSLATE, ST_IDLE, zero velocity (%s, %s)" % (s.state, s.st))
+        check(fsm_process(w, "CM") == "STOP" and fsm_process(w, "ST") == "STOP",
+              "its pupil alignment and its star tracker process are stopped (CM %s, ST %s)" % (fsm_process(w, "CM"), fsm_process(w, "ST")))
+        check(not w.cm.flash and not searching(), "LEDs off; the search stopped")
+        check(nav.state == 4 and nav.st == 3 and fsm_process(w, "ST", "Navis") == "SLEW_CLOSE",
+              "Navis goes on tracking (%s, %s, %s)" % (nav.state, nav.st, fsm_process(w, "ST", "Navis")))
+        mm, steps = still(s, 20)
+        check(mm < 0.05 and steps < 5 and not s.moving(), "20 s later Sinistra has not moved (%.3f mm, %.0f steps)" % (mm, steps))
+        code, text = tool(w, "stop", "--robot", "Sinistra")
+        check(code == 0 and "！" not in text and s.state == 2 and nav.state == 4, "the same again: exit %s, nothing goes wrong" % code)
+
+        # 2. Navis alone: the deputy goes on tracking, aligning, its LEDs flashing
+        code, _ = tool(w, "run", "--go", "--to", "search", quiet=True)
+        check(code == 0 and s.state == 4 and s.st == 3 and fsm_process(w, "CM") == "TRACKING", "the same run brings Sinistra back (exit %s)" % code)
+        code, text = tool(w, "stop", "--robot", "Navis")
+        check(code == 0 and "只停 Navis" in text, "stop --robot Navis: exit %s" % code)
+        check(nav.state == 2 and nav.st == 0 and fsm_process(w, "ST", "Navis") == "STOP", "Navis stands (%s, %s)" % (nav.state, nav.st))
+        mm, steps = still(nav, 5)
+        check(steps < 5 and not nav.moving(), "and does not turn (%.0f steps in 5 s)" % steps)
+        check(s.state == 4 and s.st == 3 and fsm_process(w, "ST") == "SLEW_CLOSE", "Sinistra goes on tracking (%s, %s)" % (s.state, s.st))
+        check(fsm_process(w, "CM") == "TRACKING" and w.cm.flash, "its pupil alignment and LEDs stay on (CM %s)" % fsm_process(w, "CM"))
+        check(not searching(), "the search stopped")
+
+        # 3. both, as before
+        code, text = tool(w, "stop")
+        check(code == 0 and standing(w) and s.state == 2 and nav.state == 2, "stop: both standing (exit %s)" % code)
+        check(fsm_process(w, "CM") == "STOP" and not w.cm.flash, "pupil alignment and LEDs off")
+
+        # 4. a robot that is not in this run: nothing at all is sent. Every address points at one server that notes
+        # every request; the same with plain "stop" shows that it would see them.
+        class Recorder(world.Server):
+            def handle(self, m):
+                return {"error": "_Map_base::at"}
+        rec = Recorder()
+        o = json.loads(w.env()["PYXIS_NIGHT_OVERRIDE"])
+        for name, entry in o.items():
+            if "port" in entry:
+                entry["port"] = rec.port
+            for v in entry.values():
+                if isinstance(v, dict):
+                    v["port"] = rec.port
+                    if "search_port" in v:
+                        v["search_port"] = rec.port
+        env = dict(w.env(), PYXIS_NIGHT_OVERRIDE=json.dumps(o))
+
+        def run(*a):
+            p = subprocess.run([sys.executable, "-u", TOOL] + list(a), env=env, capture_output=True, text=True, encoding="utf-8", timeout=300)
+            return p.returncode, p.stdout + p.stderr
+        code, text = run("stop", "--robot", "Dextra")
+        time.sleep(1)
+        check(code == 2 and "什么都没发" in text and not rec.seen, "stop --robot Dextra: exit %s, %d requests sent (%s)" % (code, len(rec.seen), text.strip()[:80]))
+        code, text = run("stop")
+        check(len(rec.seen) > 3, "the same server sees a plain stop's requests (%d)" % len(rec.seen))
+        rec.quit = True
+    finally:
+        w.stop()
+
+
 SET_DOWN_S = 10.0       # as in star_to_fibre.py
 
 
 if __name__ == "__main__":
-    for part in sys.argv[1:] or ["chain", "faults", "elevation", "operator", "far", "manual", "early", "stopped"]:
+    for part in sys.argv[1:] or ["chain", "faults", "elevation", "operator", "far", "manual", "early", "stopped", "single"]:
         print("\n===== %s" % part, flush=True)
         globals()[part]()
     print("\n%d failures%s" % (len(failures), ": " + "; ".join(failures) if failures else ""))

@@ -1,37 +1,64 @@
-"""The command program of the 3-D view (plan 10): the only part of the view that can make robots move. It knows two
+"""The command program of the 3-D view (plan 10): the only part of the view that can make robots move. It knows three
 actions, nothing else:
 
-    POST /track   {"token", "ra", "dec", "name"}   start  tools/night/star_to_fibre.py run --target RA,DEC --name NAME
+    POST /track    {"token", "ra", "dec", "name"}  start  tools/night/star_to_fibre.py run --target RA,DEC --name NAME
                                                           --go --progress FILE   (the whole chain, 2026-12-18: it
                                                    levels, slews and tracks; waits, tracking, until people have put
                                                    the deputy where Navis's camera sees its LEDs; aligns, searches,
                                                    locks, and finds the fibre)
-    POST /stop    {"token"}                        end that program and run  star_to_fibre.py stop  (a normal stop,
-                                                   not the emergency stop)
-    POST /status  {"token"}                        what it is doing; the last lines of its log; its progress file
-                                                   (which step, and what it waits for)
+    POST /stop     {"token"[, "robot"]}            end that program and run  star_to_fibre.py stop  (a normal stop,
+                                                   not the emergency stop); with "robot" (2026-12-20: Navis or the
+                                                   deputy)  star_to_fibre.py stop --robot NAME: only that robot (the
+                                                   run is ended all the same, and the search and fine lock stop)
+    POST /jog      {"token", "id", "robot",        2026-12-20: move the deputy along X, Y or Z while the button is held
+                    "axis", "dir", "speed"}        (the Robots panel). The first request with an id starts, the same
+                                                   id again keeps it going (every 0.2 s from the page)
+    POST /jog_stop {"token"[, "id"]}               let go: zero velocity (without id: whatever jog is on)
+    POST /status   {"token"}                       what it is doing; the last lines of its log; its progress file
+                                                   (which step, and what it waits for); the jog
 
-It sends no robot command itself. Before starting, the state program's checks are made again (GET /api/check of
-view_state.py) and must all pass; allow_tracking in the config must be true (live; false by default: Shan switches it
-on). One action at a time: a second Track while one is being prepared or runs is refused; Stop pressed while a Track
-is being prepared (for instance while the old star is being stopped) means it is not started; if the old star's stop
-cannot confirm that the robots stand, nothing new is started. Just before starting, with the action still held, the
-emergency stop is read again: pressed since the request came in (even if already finished) means not started.
-star_to_fibre.py runs under track_guard.py, outside the launcher's job (closing the window does not end a run
-halfway); the guard reads the panel itself and ends it on an emergency stop; this program, started again, finds the
-guard by logs/view_command_run.json (a simulated Pyxis: a file of its own, links.run_file). Every 0.2 s this program also reads the panel's status file itself: an emergency
-stop ends the run at once (that alone does not stop the robots: the panel's emergency stop does). Requests must carry
-the token given at start (environment PYXIS_VIEW_TOKEN, also in the page) and come from the page's own origin; only
-127.0.0.1. Every request, check and result goes into logs/view_command_<date>.log; the run's output into
-logs/track_<time>.txt.
+Track and Stop send no robot command themselves: star_to_fibre.py does. The jog is the one thing this program sends
+to a robot itself, straight to its robot control, and only what links.JOG_COMMANDS allows: RC.status, RC.get_movement,
+RC.stop, and a translation along X, Y or Z of at most 5 mm/s with RC.track (a robot in the closed loop goes on
+tracking, as the GUI's buttons since 2026-12-18) or RC.translate (one that does not track); the GUI's commands to let
+go. allow_jog in the config must be true (live; false by default: Shan switches it on); it is not asked for Stop, and
+Stop never waits for anything but itself. The robot controller has no time-out of its own: a velocity stays until the
+next command. So this program lets go for the page: no keep-alive for hold_timeout_s (1 s), or held for max_hold_s
+(20 s), or an emergency stop, Stop or Track, or this program closing (the launcher asks it to before it closes the
+window): zero velocity. Before it sends the zero it reads RC.status: a robot that is no longer in the state the jog
+began in (somebody stopped it, it was lifted, the state machine took it over) gets nothing, so that a stopped robot is
+never set tracking again. A jog is refused while the robot levels or turns to its star, does not track nor translate,
+does not answer, while its pupil alignment or a move to a set distance runs (they set its velocities on every step),
+while the panel is not running or its emergency stop is pressed, while Track or Stop is under way, and upwards from
+z_top_mm (40 mm, as the GUI).
 
-    python view_command.py                    the robots (refuses everything unless allow_tracking = true)
+Before starting a run, the state program's checks are made again (GET /api/check of view_state.py) and must all
+pass; allow_tracking in the config must be true (live; false by default: Shan switches it on). One action at a time:
+a second Track while one is being prepared or runs is refused; Stop pressed while a Track is being prepared (for
+instance while the old star is being stopped) means it is not started; if the old star's stop cannot confirm that the
+robots stand, nothing new is started. Just before starting, with the action still held, the emergency stop is read
+again: pressed since the request came in (even if already finished) means not started. star_to_fibre.py runs under
+track_guard.py, outside the launcher's job (closing the window does not end a run halfway); the guard reads the panel
+itself and ends it on an emergency stop; this program, started again, finds the guard by logs/view_command_run.json (a
+simulated Pyxis: a file of its own, links.run_file). Every 0.2 s this program also reads the panel's status file
+itself: an emergency stop ends the run and the jog at once (that alone does not stop the robots: the panel's emergency
+stop does). Requests must carry the token given at start (environment PYXIS_VIEW_TOKEN, also in the page) and come
+from the page's own origin; only 127.0.0.1. Every request, check and result goes into logs/view_command_<date>.log;
+the run's output into logs/track_<time>.txt.
+
+    python view_command.py                    the robots (refuses Track unless allow_tracking = true, the jog unless
+                                              allow_jog = true; Stop always)
     python view_command.py --fake PORT_SETUP  the simulated robots of the tests (PYXIS_NIGHT_OVERRIDE must point every
                                               server at 127.0.0.1; never in a replay)
 """
 import argparse
+import atexit
+import collections
 import json
 import os
+import queue
+import re
+import signal
 import subprocess
 import sys
 import threading
@@ -52,6 +79,372 @@ ESTOP_ACTIVE = ("stopping", "holding", "failed")
 def progress_path(log_path):
     """The progress file star_to_fibre.py writes for a run (--progress), beside the run's log."""
     return os.path.splitext(log_path)[0] + "_progress.json"
+
+
+def jog_settings(cfg):
+    """The [jog] section of the config, made safe: never Navis, only active robots, only speeds above 0 and at most
+    links.HARD_MAX_MM_S written with one decimal (as the allow-list takes them), and time-outs within reason."""
+    j = cfg.get("jog") or {}
+    act = links.active(cfg)
+    robots = [r for r in j.get("robots", ["Sinistra"]) if r != "Navis" and r in act]
+
+    def one_decimal(v):
+        try:
+            v = float(v)
+        except (TypeError, ValueError):
+            return None
+        return v if 0.0 < v <= links.HARD_MAX_MM_S and re.fullmatch(r"\d\.\d", str(v)) else None
+    speeds = sorted({v for v in (one_decimal(x) for x in j.get("speeds_mm_s", [1.0, 3.0, 5.0])) if v is not None})
+    default = one_decimal(j.get("default_mm_s", 3.0))
+    if default not in speeds:
+        default = 3.0 if 3.0 in speeds else (speeds[0] if speeds else None)
+    z_max = one_decimal(j.get("z_max_mm_s", 3.0)) or (speeds[0] if speeds else 1.0)
+
+    def within(key, value, low, high):
+        try:
+            return min(high, max(low, float(j.get(key, value))))
+        except (TypeError, ValueError):
+            return value
+    return {"robots": robots, "speeds": speeds, "default": default, "z_max": z_max,
+            "z_top": within("z_top_mm", 40.0, 0.0, 40.0),          # never higher than the GUI's 40 mm
+            "hold_timeout": within("hold_timeout_s", 1.0, 0.5, 2.0),
+            "max_hold": within("max_hold_s", 20.0, 1.0, 60.0)}
+
+
+def _num(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+class Jog(object):
+    """The X, Y, Z jog of the Robots panel (2026-12-20), the one thing this program sends to a robot itself.
+
+    One thread (the worker) owns the connections to the robot controls and does everything that talks to a robot:
+    the checks and the command at the start, the watch while it is held, the zero at the end. The requests from the page
+    are put in its queue and answered when it is done (start, end) or at once (keep-alive). A jog is ended (end())
+    by the page letting go (/jog_stop), no keep-alive for hold_timeout_s, max_hold_s, the robot's state changing, the
+    top for Z upwards, an emergency stop, Stop, Track, or this program closing."""
+
+    def __init__(self, cmd):
+        self.cmd = cmd
+        self.set = jog_settings(cmd.cfg)
+        self.lk = threading.Lock()           # guards live, last, ended
+        self.q = queue.Queue()
+        self.live = None                     # the jog going on: {"id", "robot", "axis", "dir", "speed", "v", "how", ...}
+        self.last = None                     # how the last one ended: {"t", "robot", "why", "note"}
+        self.ended = collections.OrderedDict()   # id -> why it ended (or was let go before it began): the last 200
+        self.links = {}                      # robot -> links.Link: the worker's only
+        self.addr, self.why_off = {}, None
+        if not cmd.fake and not cmd.cfg.get("allow_jog", False):
+            self.why_off = "Jog from this window is off (allow_jog = false in view3d_config.toml)"
+        try:
+            setup = links.Setup(cmd.cfg, port_setup=cmd.args.fake, require_local=bool(cmd.args.fake))
+            self.addr = {r: setup.addr[r + ".RC"] for r in self.set["robots"] if r + ".RC" in setup.addr}
+        except Exception as ex:
+            cmd.log("jog: the robots' addresses cannot be read (%r)" % ex)
+            self.why_off = self.why_off or "No jog: the addresses of the robots cannot be read"
+        if not self.why_off and (not self.addr or not self.set["speeds"]):
+            self.why_off = "No jog: no robot or no speed for it in the config"
+        self.state_url = "%s/api/frame" % cmd.origin
+        threading.Thread(target=self._worker, daemon=True, name="jog").start()
+
+    # ------------------------------------------------------------------ for the page and the other actions
+    def allowed(self):
+        return self.why_off is None
+
+    def status(self):
+        with self.lk:
+            live = None if self.live is None else {k: self.live[k] for k in ("id", "robot", "axis", "dir", "speed", "how", "since")}
+            last = dict(self.last) if self.last else None
+        return {"allowed": self.allowed(), "why_off": self.why_off, "robots": list(self.addr), "speeds": self.set["speeds"],
+                "default": self.set["default"], "z_max": self.set["z_max"], "z_top": self.set["z_top"], "live": live, "last": last}
+
+    def bad(self, b):
+        """None if the parameters of a /jog are good, else why not (for the log)."""
+        if b.get("robot") not in self.set["robots"]:
+            return "robot %r" % b.get("robot")
+        if b.get("axis") not in ("x", "y", "z"):
+            return "axis %r" % b.get("axis")
+        if b.get("dir") not in (1, -1):
+            return "dir %r" % b.get("dir")
+        if _num(b.get("speed")) not in self.set["speeds"] or isinstance(b.get("speed"), bool):
+            return "speed %r" % b.get("speed")
+        if not isinstance(b.get("id"), str) or not 8 <= len(b["id"]) <= 64:
+            return "id"
+        return None
+
+    def press(self, b):
+        """POST /jog: the first request with an id starts, the next ones keep it going."""
+        jid = b["id"]
+        with self.lk:
+            if self.live is not None and self.live["id"] == jid:
+                self.live["t_keep"] = time.monotonic()
+                return {"ok": True, "message": "Moving", "how": self.live["how"]}
+            if jid in self.ended:
+                return {"ok": False, "message": self.ended[jid]}
+        if self.why_off:                       # before any request to a robot
+            return {"ok": False, "message": self.why_off}
+        return self._ask("start", dict(b, speed=_num(b["speed"])), 3.0)
+
+    def release(self, jid=None, why="Released", wait=3.0):
+        """POST /jog_stop, and Stop, Track, the emergency stop, closing: end the jog with this id (none: any) and wait
+        until the zero has been sent (at most `wait` s). An id that has not begun is noted: it never begins."""
+        with self.lk:
+            if jid is not None:
+                if jid not in self.ended:
+                    self.ended[jid] = why
+                    while len(self.ended) > 200:
+                        self.ended.popitem(last=False)
+                if self.live is None or self.live["id"] != jid:
+                    return {"ok": True, "message": why}
+            elif self.live is None:
+                return {"ok": True, "message": why}
+        return self._ask("end", {"id": jid, "why": why}, wait)
+
+    def end(self, why, wait=2.0):
+        return self.release(None, why, wait)
+
+    def _ask(self, kind, what, wait):
+        item = {"kind": kind, "what": what, "done": threading.Event(), "answer": None, "gave_up": False}
+        self.q.put(item)
+        if not item["done"].wait(wait):
+            item["gave_up"] = True
+            if kind == "start":
+                return {"ok": False, "message": "%s's robot control does not answer" % what["robot"]}
+            return {"ok": False, "message": "not confirmed yet"}
+        return item["answer"]
+
+    # ------------------------------------------------------------------ the worker
+    def _link(self, robot):
+        if robot not in self.links:
+            self.links[robot] = links.Link(self.addr[robot], links.JOG_COMMANDS)
+        return self.links[robot]
+
+    def _send(self, robot, command, timeout=1.0):
+        """The reply as text, or None; every command that moves or stops goes into the log."""
+        try:
+            r = self._link(robot).ask(command, timeout=timeout)
+        except links.NotAllowed:
+            self.cmd.log("jog: %s refused by the allow-list (not sent): %s" % (robot, command))
+            return None
+        if not command.startswith(("RC.status", "RC.get_movement")):
+            self.cmd.log("jog: sent %s to %s: %s" % (command, robot, "no reply" if r is None else r.strip()[:60]))
+        return r
+
+    def _rc(self, robot, timeout=1.0):
+        return links.as_json(self._send(robot, "RC.status", timeout))
+
+    @staticmethod
+    def _state(st):
+        return (st.get("loop_status"), st.get("st_status")) if st else None
+
+    def _height(self, robot):
+        m = links.as_json(self._send(robot, "RC.get_movement"))
+        z = _num((m or {}).get("z"))
+        return None if z is None else round(-z, 1)      # "mm from bottom", to 0.1 mm as the GUI shows and compares it
+
+    def _frame(self):
+        """align and range_moving from the state program's frame; None if it does not answer (then not refused)."""
+        try:
+            return json.loads(urllib.request.urlopen(self.state_url, timeout=1.0).read())
+        except Exception:
+            return None
+
+    def _worker(self):
+        t_watch = 0.0
+        while True:
+            try:
+                item = self.q.get(timeout=0.05)
+            except queue.Empty:
+                item = None
+            if item is not None:
+                try:
+                    if item["kind"] == "start":
+                        item["answer"] = self._start(item)
+                    else:
+                        item["answer"] = self._end(item["what"]["id"], item["what"]["why"])
+                except Exception as ex:                  # never leave a jog on because of a bug here
+                    self.cmd.log("jog: %s failed: %r" % (item["kind"], ex))
+                    item["answer"] = {"ok": False, "message": "refused"}
+                    if self.live is not None:
+                        self._end(None, "refused")
+                item["done"].set()
+            if self.live is not None and time.monotonic() - t_watch >= 0.5:
+                t_watch = time.monotonic()
+                try:
+                    self._watch()
+                except Exception as ex:
+                    self.cmd.log("jog: watch failed: %r" % ex)
+                    self._end(None, "refused")
+            elif self.live is not None:
+                self._watch_times()
+
+    def _refuse(self, b, why):
+        self.cmd.log("jog %s %s%s refused: %s" % (b["robot"], "+" if b["dir"] > 0 else "-", b["axis"].upper(), why))
+        return {"ok": False, "message": why}
+
+    def _start(self, item):
+        b = item["what"]
+        r = b["robot"]
+        # in the order of the plan (5.3); the first that fails is the answer, and nothing is sent
+        with self.lk:
+            if b["id"] in self.ended:
+                return self._refuse(b, self.ended[b["id"]])
+            if self.live is not None:
+                return self._refuse(b, "Another jog is still on")
+        if self.cmd.busy_calls or self.cmd.preparing is not None:
+            return self._refuse(b, "Another command from this window is still running")
+        _, active, fresh = self.cmd._estop()
+        if active or not fresh:
+            return self._refuse(b, "Emergency stop pressed" if active else "The panel is not running")
+        st = self._rc(r)
+        if not st:
+            return self._refuse(b, "%s's robot control does not answer" % r)
+        loop, sts = self._state(st)
+        if st.get("link", "ok") != "ok":
+            return self._refuse(b, "%s: the link to its motor board is not ok" % r)
+        if loop == 4 and sts == 3:
+            how = "track"
+        elif loop == 2:
+            how = "translate"
+        elif loop == 4 and sts in (1, 2):
+            return self._refuse(b, "%s is levelling or turning to its star: wait until it tracks" % r)
+        elif loop == 4:
+            return self._refuse(b, "%s is in ROBOT_TRACK but not in the closed loop" % r)
+        elif loop == 1:
+            return self._refuse(b, "%s's control loop is idle: Track starts it" % r)
+        else:
+            return self._refuse(b, "%s is in %s: it cannot be jogged now" % (r, st.get("gss_state") or "state %s" % loop))
+        f = self._frame()
+        if f is not None:
+            a = (f.get("align") or {}).get(r) or {}
+            if a.get("on"):
+                return self._refuse(b, "Pupil alignment is moving %s" % r)
+            if a.get("range_moving"):
+                return self._refuse(b, "%s is being moved to a distance" % r)
+        if b["axis"] == "z" and b["dir"] > 0:
+            h = self._height(r)
+            if h is None:
+                return self._refuse(b, "%s does not say how high it is" % r)
+            if h >= self.set["z_top"]:
+                return self._refuse(b, "%s is at the top (%.0f mm)" % (r, self.set["z_top"]))
+        speed = min(b["speed"], self.set["z_max"]) if b["axis"] == "z" else b["speed"]
+        v = b["dir"] * speed
+        fields = ["1", "0", "0", "0", "0", "0", "0", "0"]
+        fields["xyz".index(b["axis"]) + 1] = str(float(v))
+        command = "RC.%s %s" % (how, ",".join(fields))
+        with self.lk:                         # let go, or given up, while it was being checked: it never begins
+            if b["id"] in self.ended or item["gave_up"]:
+                return self._refuse(b, self.ended.get(b["id"], "Released"))
+            now = time.monotonic()
+            self.live = {"id": b["id"], "robot": r, "axis": b["axis"], "dir": b["dir"], "speed": speed, "v": v, "how": how,
+                         "since": time.time(), "t0": now, "t_keep": now, "state": (loop, sts), "missed": 0}
+        self.cmd.log("jog %s %s%s at %.1f mm/s (%s) for the page" % (r, "+" if v > 0 else "-", b["axis"].upper(), speed, how))
+        if self._send(r, command) is None:
+            # not known whether it got there: let go at once, as after a release
+            self._end(None, "%s's robot control did not answer the jog command" % r)
+            return {"ok": False, "message": "%s's robot control did not answer the jog command" % r}
+        return {"ok": True, "message": "Moving", "how": how}
+
+    def _watch_times(self):
+        live = self.live
+        now = time.monotonic()
+        if now - live["t_keep"] > self.set["hold_timeout"]:
+            self._end(None, "no keep-alive from the page for %g s" % self.set["hold_timeout"])
+        elif now - live["t0"] > self.set["max_hold"]:
+            self._end(None, "held for %g s: press again" % self.set["max_hold"])
+
+    def _watch(self):
+        """Every 0.5 s while a jog goes on: the times, the robot's state, and the height when Z goes up."""
+        self._watch_times()
+        live = self.live
+        if live is None:
+            return
+        r = live["robot"]
+        st = self._rc(r, timeout=0.4)
+        if not st:
+            live["missed"] += 1
+            if live["missed"] >= 2:
+                self._end(None, "%s's robot control does not answer" % r)
+            return
+        live["missed"] = 0
+        if self._state(st) != live["state"]:
+            gone = "%s stopped tracking" % r if live["how"] == "track" else "%s's state changed" % r
+            self._end(None, gone, st)
+            return
+        if live["axis"] == "z" and live["v"] > 0:
+            h = self._height(r)
+            if h is None:
+                self._end(None, "%s does not say how high it is" % r)
+            elif h >= self.set["z_top"]:
+                self._end(None, "%s is at the top (%.0f mm)" % (r, self.set["z_top"]))
+
+    def _end(self, jid, why, st=None):
+        """Let go: read RC.status (up to 3 tries in about 1 s), then send the zero that fits the way the jog began, but
+        only while the robot is still in the state it began in; else nothing (somebody or something else has its
+        velocities now). No answer at all: the zero all the same, and say that it could not be confirmed."""
+        with self.lk:
+            live = self.live
+            if live is None or (jid is not None and live["id"] != jid):
+                return {"ok": True, "message": why}
+        r, how = live["robot"], live["how"]
+        sent, note = [], ""
+        if st is None:
+            for _ in range(3):
+                st = self._rc(r, timeout=0.33)
+                if st:
+                    break
+        now = self._state(st) if st else None
+        if now is not None and now != live["state"]:
+            pass                              # somebody or something else has its velocities now: nothing
+        elif how == "track":
+            self._send(r, "RC.track 1,0,0,0,0,0,0,0")
+            sent.append("RC.track 1,0,0,0,0,0,0,0")
+            after = self._state(self._rc(r))
+            if after is not None and after[0] == 4 and after[1] == 0:
+                # a stop came in between the status and the zero (or the status did not answer): tracking without
+                # the closed loop is nobody's wish; stop it again
+                self._send(r, "RC.stop")
+                sent.append("RC.stop")
+        else:
+            for c in ("RC.translate 1,0,0,0,0,0,0,0", "RC.translate 0,0,0,0,0,0,0,0"):
+                self._send(r, c)
+                sent.append(c)
+        if now is None:
+            note = "Could not confirm that %s stopped: look at it" % r
+        with self.lk:
+            self.live = None
+            self.ended[live["id"]] = why
+            while len(self.ended) > 200:
+                self.ended.popitem(last=False)
+            self.last = {"t": time.time(), "robot": r, "why": why, "note": note, "sent": sent}
+        self.cmd.log("jog %s ended after %.1f s: %s; sent %s%s" % (r, time.monotonic() - live["t0"], why,
+                                                                   ", ".join(sent) or "nothing", ("; " + note) if note else ""))
+        return {"ok": True, "message": why}
+
+    def close(self):
+        """This program is closing: let go of a jog that goes on. If the worker cannot do it within 2 s, it is done
+        from here with a new connection."""
+        if self.live is None:
+            return
+        self.end("the command program is closing", 2.0)
+        live = self.live
+        if live is None:
+            return
+        try:                                  # as _end, with a connection of this thread's own
+            link = links.Link(self.addr[live["robot"]], links.JOG_COMMANDS)
+            now = self._state(links.as_json(link.ask("RC.status", timeout=1.0)))
+            zero = []
+            if now is None or now == live["state"]:
+                zero = ["RC.track 1,0,0,0,0,0,0,0"] if live["how"] == "track" else ["RC.translate 1,0,0,0,0,0,0,0", "RC.translate 0,0,0,0,0,0,0,0"]
+            for c in zero:
+                link.ask(c, timeout=1.0)
+            link.close()
+            self.cmd.log("jog %s: closing, the worker did not answer: sent %s" % (live["robot"], ", ".join(zero) or "nothing"))
+        except Exception as ex:
+            self.cmd.log("jog: closing, could not send the zero: %r" % ex)
 
 
 class Command:
@@ -87,6 +480,8 @@ class Command:
         self.child = None                    # the track_guard.py of the run (Popen, or procs.Running when found again)
         self.run = None                      # {"star", "started", "log", "exit", "why"}
         self.state_path = os.path.join(self.logs, links.run_file(args.fake))
+        self.busy_calls = 0                  # Track and Stop under way (2026-12-20): no jog begins meanwhile
+        self.jog = Jog(self)
         self.last_pressed = self._estop()[0]
         self._find_earlier_run()
         threading.Thread(target=self._watch_estop, daemon=True, name="estop watch").start()
@@ -142,6 +537,8 @@ class Command:
             pressed, active, _ = self._estop()
             if active or (pressed is not None and pressed != self.last_pressed):
                 self.cancel.set()                 # a track being prepared is not started
+                if self.jog.live is not None:
+                    self.jog.end("emergency stop")
                 with self.lock:
                     child = self.child
                 if child is not None and child.poll() is None:
@@ -168,7 +565,19 @@ class Command:
     def _env(self):
         return dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
 
+    def _calls(self, n):
+        with self.lock:
+            self.busy_calls += n
+
     def track(self, ra, dec, name):
+        self._calls(1)
+        try:
+            self.jog.end("Track pressed")         # 2026-12-20: a jog going on is let go first
+            return self._track(ra, dec, name)
+        finally:
+            self._calls(-1)
+
+    def _track(self, ra, dec, name):
         if not self.fake and not self.cfg.get("allow_tracking", False):
             return False, "Tracking from this window is off (allow_tracking = false in view3d_config.toml)"
         if not self.action.acquire(blocking=False):
@@ -260,15 +669,31 @@ class Command:
                 self.run["done"] = True
         self.log("tracking run (guard pid %d) ended: exit %s %s" % (child.pid, (self.run or {}).get("exit"), st.get("why", "")))
 
-    def stop(self):
+    def stop_robots(self):
+        """Who Stop may be given for alone (2026-12-20): Navis and the deputy, if active."""
+        return [n for n in links.active(self.cfg) if n in ("Navis", self.cfg.get("deputy", "Sinistra"))]
+
+    def stop(self, robot=None):
+        """Stop, or (2026-12-20) the Stop of one robot: star_to_fibre.py stop --robot NAME. Either way the run started
+        from this window is ended first (it cannot go on without that robot, and whoever pressed it wanted it to stop),
+        and a jog going on is let go before anything else."""
+        self._calls(1)
+        try:
+            return self._stop(robot)
+        finally:
+            self._calls(-1)
+
+    def _stop(self, robot):
+        why = "stopped from the window" if robot is None else "%s stopped from the window" % robot
+        self.jog.end("Stop pressed")
         self.cancel.set()                         # a track being prepared now is not started
         with self.lock:
             child = self.child
         if child is not None and child.poll() is None:
             child.kill()
-            self.log("stop: ended the tracking run (guard pid %d)" % child.pid)
+            self.log("stop%s: ended the tracking run (guard pid %d)" % (" " + robot if robot else "", child.pid))
             if self.run is not None:
-                self.run["why"] = "stopped from the window"
+                self.run["why"] = why
         got = self.action.acquire(timeout=150)    # after a track being prepared has given up
         with self.lock:                           # one started in the very moment Stop came in: ended too
             child = self.child
@@ -276,19 +701,26 @@ class Command:
             child.kill()
             self.log("stop: ended the tracking run (guard pid %d), started while Stop came in" % child.pid)
             if self.run is not None:
-                self.run["why"] = "stopped from the window"
+                self.run["why"] = why
+        code = None
         try:
             path = (self.run or {}).get("log") or os.path.join(self.logs, "track_stop_%s.txt" % time.strftime("%Y%m%d_%H%M%S"))
+            what = ["stop"] + (["--robot", robot] if robot else [])
             with open(path, "a", encoding="utf-8") as out:
-                out.write("\n== star_to_fibre.py stop (Stop button) ==\n")
+                out.write("\n== star_to_fibre.py %s (Stop button) ==\n" % " ".join(what))
                 out.flush()
-                r = subprocess.run([self.python, "-u", self.tool, "stop"], stdout=out, stderr=subprocess.STDOUT, env=self._env(),
-                                   timeout=120, creationflags=procs.NO_WINDOW)
+                try:
+                    code = subprocess.run([self.python, "-u", self.tool] + what, stdout=out, stderr=subprocess.STDOUT,
+                                          env=self._env(), timeout=120, creationflags=procs.NO_WINDOW).returncode
+                except subprocess.TimeoutExpired:
+                    code = "timed out"
         finally:
             if got:
                 self.action.release()
-        self.log("stop: star_to_fibre.py stop ended with %s" % r.returncode)
-        return r.returncode == 0, "Stopped" if r.returncode == 0 else "star_to_fibre.py stop could not confirm every robot stands: look"
+        self.log("stop%s: star_to_fibre.py %s ended with %s" % (" " + robot if robot else "", " ".join(what), code))
+        if code == 0:
+            return True, "Stopped" if robot is None else "Stopped %s" % robot
+        return False, "star_to_fibre.py stop could not confirm every robot stands: look"
 
     def status(self):
         with self.lock:
@@ -306,7 +738,8 @@ class Command:
         return {"running": self.busy(), "preparing": prep and prep["phase"], "star": (prep or run or {}).get("star"),
                 "started": run and run["started"], "exit": run and run["exit"], "why": run and run["why"], "last": last,
                 "progress": progress,
-                "mode": "test" if self.fake else "live", "allow_tracking": self.fake or bool(self.cfg.get("allow_tracking", False))}
+                "mode": "test" if self.fake else "live", "allow_tracking": self.fake or bool(self.cfg.get("allow_tracking", False)),
+                "stop_robots": self.stop_robots(), "jog": self.jog.status()}
 
 
 def make_app(cmd):
@@ -350,9 +783,38 @@ def make_app(cmd):
         body, bad = await guard(request)
         if bad:
             return bad
+        robot = body.get("robot")
+        if robot is not None and robot not in cmd.stop_robots():
+            cmd.log("stop refused: bad robot %r" % (robot,))
+            return reply({"ok": False, "message": "bad robot"}, 400)
+        cmd.log("stop%s pressed in the window" % (" " + robot if robot else ""))
         import asyncio
-        ok, msg = await asyncio.get_running_loop().run_in_executor(None, cmd.stop)
+        ok, msg = await asyncio.get_running_loop().run_in_executor(None, cmd.stop, robot)
         return reply({"ok": ok, "message": msg})
+
+    async def jog(request):
+        body, bad = await guard(request)
+        if bad:
+            return bad
+        if not cmd.jog.allowed():                 # first, before anything that could reach a robot
+            cmd.log("jog refused: " + cmd.jog.why_off)
+            return reply({"ok": False, "message": cmd.jog.why_off})
+        why = cmd.jog.bad(body)
+        if why:
+            cmd.log("jog refused: bad %s" % why)
+            return reply({"ok": False, "message": "bad jog"}, 400)
+        import asyncio
+        return reply(await asyncio.get_running_loop().run_in_executor(None, cmd.jog.press, body))
+
+    async def jog_stop(request):
+        body, bad = await guard(request)
+        if bad:
+            return bad
+        jid = body.get("id")
+        if jid is not None and not isinstance(jid, str):
+            return reply({"ok": False, "message": "bad jog"}, 400)
+        import asyncio
+        return reply(await asyncio.get_running_loop().run_in_executor(None, cmd.jog.release, jid))
 
     async def status(request):
         body, bad = await guard(request)
@@ -363,6 +825,8 @@ def make_app(cmd):
     a = web.Application()
     a.router.add_post("/track", track)
     a.router.add_post("/stop", stop)
+    a.router.add_post("/jog", jog)
+    a.router.add_post("/jog_stop", jog_stop)
     a.router.add_post("/status", status)
     return a
 
@@ -376,8 +840,21 @@ def main(argv=None):
     args = p.parse_args(argv)
     cmd = Command(args)
     port = args.port or int(cmd.cfg.get("ports", {}).get("command", 8772))
-    cmd.log("command program started (%s), http://127.0.0.1:%d" % ("SIMULATED robots" if cmd.fake else "the robots", port))
-    web.run_app(make_app(cmd), host="127.0.0.1", port=port, print=None, access_log=None)
+    cmd.log("command program started (%s), http://127.0.0.1:%d; jog %s" % (
+        "SIMULATED robots" if cmd.fake else "the robots", port, "on" if cmd.jog.allowed() else "off: " + cmd.jog.why_off))
+    # 2026-12-20: closing, a jog going on is let go (zero velocity). SIGINT and SIGTERM end web.run_app (aiohttp's own
+    # handlers), then the finally below; atexit for any other way out; Ctrl+Break on Windows (SIGBREAK) directly.
+    # Killed outright (Windows: terminate(), the task manager) nothing runs here: start_view.py asks /jog_stop first.
+    atexit.register(cmd.jog.close)
+    if hasattr(signal, "SIGBREAK"):
+        def on_break(*_):
+            cmd.jog.close()
+            raise SystemExit(0)
+        signal.signal(signal.SIGBREAK, on_break)
+    try:
+        web.run_app(make_app(cmd), host="127.0.0.1", port=port, print=None, access_log=None)
+    finally:
+        cmd.jog.close()
 
 
 if __name__ == "__main__":

@@ -11,6 +11,7 @@ python = ''
 deputy = "Sinistra"          # the deputy that is aligned and searched (fi_search.py only does Sinistra)
 baseline_m = 1.3             # default distance of the ideal place (coarse metrology d_mm, camera to LEDs); 0.5-2.5
 allow_tracking = false       # the "Track this star" button. Only Shan switches it on, before its first use on the robots.
+allow_jog = false            # the X/Y/Z jog buttons of the Robots panel (2026-12-20). Only Shan switches it on. Stop needs no switch.
 
 # active: connected, checked, waited for. repair: drawn grey, "In repair", never asked. absent: not drawn at all.
 [robots]
@@ -21,7 +22,16 @@ Dextra = "repair"
 [ports]                      # all on 127.0.0.1 only
 state = 8770                 # view_state.py: the page and its WebSocket
 cams = 8771                  # view_cams.py: camera pictures
-command = 8772               # view_command.py: track a star / stop
+command = 8772               # view_command.py: track a star / stop / jog
+
+[jog]                        # the X/Y/Z jog of the Robots panel (allow_jog); view_command.py sends it, as the GUI's buttons
+robots = ["Sinistra"]        # which robots can be jogged from the window; never Navis (dropped if written here)
+speeds_mm_s = [1.0, 3.0, 5.0]   # the only speeds it takes; above 5.0 (fixed in links.py) or not above 0 are dropped
+default_mm_s = 3.0           # the GUI's default
+z_max_mm_s = 3.0             # Z never faster than this
+z_top_mm = 40.0              # as the GUI: no further up from this height ("mm from bottom", RC.get_movement)
+hold_timeout_s = 1.0         # no keep-alive from the page for this long: zero velocity
+max_hold_s = 20.0            # one press moves for at most this long
 
 [site]                       # the plate solver's own (servers/plate_solver/conversion.py), so that the view agrees with the control
 latitude_deg = -35.321453

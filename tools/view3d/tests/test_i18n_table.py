@@ -1,5 +1,6 @@
 """English / 中文: one example of every text the programs can send to the page (checks.py, model.py, panel_rules.py,
-view_command.py, view_cams.py, raw.py, the panel's emergency stop), put through web/js/i18n.js with node, in Chinese.
+view_command.py with its Stop of one robot and jog, view_cams.py, raw.py, the panel's emergency stop), put through
+web/js/i18n.js with node, in Chinese.
 
     python tests/test_i18n_table.py       (a few seconds; needs node)
 
@@ -91,12 +92,28 @@ SAMPLES = [
     "Not started: the panel stopped running while it was being prepared",
     "Started", "Stopped", "Stopped.", "refused", "The command program does not answer.",
     "star_to_fibre.py stop could not confirm every robot stands: look", "checking", "stopping the old star",
+    # view_command.py: Stop of one robot and the jog (2026-12-20), and the Robots panel's own reasons
+    "bad robot", "bad jog", "Moving", "Released", "Stopped Sinistra", "Stopped Navis", "Sinistra stopped from the window",
+    "Navis stopped from the window", "Not started: Sinistra stopped from the window while it was being prepared",
+    "Jog from this window is off (allow_jog = false in view3d_config.toml)",
+    "No jog: the addresses of the robots cannot be read", "No jog: no robot or no speed for it in the config",
+    "Another jog is still on", "Emergency stop pressed", "Not connected",
+    "Sinistra's robot control does not answer", "Sinistra's robot control did not answer the jog command",
+    "Sinistra: the link to its motor board is not ok", "Sinistra is levelling or turning to its star: wait until it tracks",
+    "Sinistra is in ROBOT_TRACK but not in the closed loop", "Sinistra's control loop is idle: Track starts it",
+    "Sinistra is in ROBOT_RESONANCE: it cannot be jogged now", "Sinistra is in ROBOT_DISCONNECT: it cannot be jogged now",
+    "Sinistra is in state 7: it cannot be jogged now", "Pupil alignment is moving Sinistra",
+    "Sinistra is being moved to a distance", "Sinistra does not say how high it is", "Sinistra is at the top (40 mm)",
+    "no keep-alive from the page for 1 s", "no keep-alive from the page for 1.5 s", "held for 20 s: press again",
+    "emergency stop", "Stop pressed", "Track pressed", "the command program is closing", "Sinistra stopped tracking",
+    "Sinistra's state changed", "Could not confirm that Sinistra stopped: look at it", "not confirmed yet",
     # view_state baseline box
     "not a number", "0.5 to 2.5 m",
 ]
 # words that may stay as they are in Chinese: names, file names, codes
 KEEP = {"Navis", "Sinistra", "Dextra", "Test", "star", "alf", "Eri", "el_dir", "star_to_fibre.py", "allow_tracking", "false",
-        "view3d_config.toml", "ERROR", "GB", "mm", "Map_base", "at", "timed", "out", "replay", "test", "stop", "LED"}
+        "view3d_config.toml", "ERROR", "GB", "mm", "Map_base", "at", "timed", "out", "replay", "test", "stop", "LED",
+        "allow_jog", "ROBOT_TRACK", "ROBOT_RESONANCE", "ROBOT_DISCONNECT"}
 
 JS = r"""
 globalThis.document = { documentElement: {}, querySelectorAll: () => [] };

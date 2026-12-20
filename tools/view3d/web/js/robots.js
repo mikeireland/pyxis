@@ -87,6 +87,42 @@ export class Robot {
 
   get sliding() { return !!this.slide; }
 
+  // 2026-12-20: two arrows on the ground along the robot's own +x (the RC.translate forward direction) and +y (its
+  // left), for the X/Y jog of the Robots panel. Children of the robot: they turn with it. Shown only while the panel
+  // asks for them (pointer over the jog buttons, or a jog going on) and the heading is known.
+  setJogArrows(show) {
+    if (!this.arrows) {
+      if (!show) return;
+      this.arrows = new THREE.Group();
+      this.arrows.name = 'jog_arrows';
+      // body +x is the group's +x, body +y its -z (w3: north is -z; at heading 90° the robot faces east, its left north)
+      for (const [name, dir, color] of [['X+', new THREE.Vector3(1, 0, 0), 0xffcc33], ['Y+', new THREE.Vector3(0, 0, -1), 0x7fb2ff]]) {
+        const a = new THREE.ArrowHelper(dir, dir.clone().multiplyScalar(0.30).setY(0.02), 0.35, color, 0.09, 0.06);
+        a.name = name;
+        const l = label(name, 'label small');
+        l.position.copy(dir.clone().multiplyScalar(0.72).setY(0.05));
+        this.arrows.add(a, l);
+      }
+      this.group.add(this.arrows);
+    }
+    this.arrows.visible = show;          // the label renderer hides the X+ / Y+ words with it
+  }
+
+  // for the tests: the arrows' directions on the ground, as (east, north) unit vectors
+  jogArrowDirs() {
+    if (!this.arrows) return null;
+    this.group.updateMatrixWorld(true);
+    const out = {};
+    for (const a of this.arrows.children) {
+      if (!a.isObject3D || !a.name.endsWith('+') || a.element) continue;
+      const q = new THREE.Quaternion();
+      a.getWorldQuaternion(q);
+      const v = new THREE.Vector3(0, 1, 0).applyQuaternion(q);       // an ArrowHelper points along its own +y
+      out[a.name] = [v.x, -v.z];
+    }
+    return out;
+  }
+
   mouthWorld() {
     const v = new THREE.Vector3();
     this.mouth.getWorldPosition(v);

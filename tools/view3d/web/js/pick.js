@@ -6,7 +6,9 @@
 // The buttons are made once and never replaced (only shown, hidden or relabelled): a click must not be lost because
 // the card was redrawn between mouse down and mouse up (the review of 2026-12-18). The text above them is redrawn only
 // when it changed, and it scrolls on its own: the buttons stay in sight. While a run of the command program goes on,
-// a bar with its own Stop button stays on the screen, card open or not.
+// a bar with its own Stop button stays on the screen, card open or not. 2026-12-20: the card's Stop also shows while
+// any robot tracks (a run that has ended leaves them tracking), and the Robots panel (motion.js) has Stop at any time;
+// all of them go through post(), which gives back the command program's answer.
 import { fmtMin } from './astro.js';
 import { T, tr } from './i18n.js';
 
@@ -216,7 +218,9 @@ export class Picker {
     if (this.msg.length) h += '<div style="color:var(--warn);margin-top:6px">' + this.msg.map(tr).join(' ') + '</div>';
     if (h !== this.lastInfo) { this.info.innerHTML = h; this.lastInfo = h; }
     this.show(this.bTrack, canTrack);
-    this.show(this.bStop, run || this.stopping);
+    // 2026-12-20: also while any robot tracks: after a run has ended (it leaves them tracking), or before switching
+    const tracking = !!f && f.order.some(n => f.robots[n] && f.robots[n].status === 'active' && f.robots[n].loop_status === 4);
+    this.show(this.bStop, run || this.stopping || tracking);
     const busy = this.starting || this.stopping;
     if (this.bTrack.disabled !== busy) this.bTrack.disabled = busy;
     const label = this.starting ? T('Starting…', '正在启动…') : T('Track this star into the fibre', '跟踪这颗星，导入光纤');
@@ -245,28 +249,33 @@ export class Picker {
   }
 
   async post(port, what, body) {
+    // the command program's answer ({ok, message}) is given back (2026-12-20: the Robots panel shows it)
     const flag = what === 'stop' ? 'stopping' : 'starting';
     this[flag] = true;
     this.render();
+    if (this.onCommand) this.onCommand();
+    let d = null;
     try {
       const r = await fetch('http://127.0.0.1:' + port + '/' + what, {
         method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(Object.assign({ token: window.PYXIS_TOKEN }, body)) });
-      const d = await r.json();
+      d = await r.json();
       // a Track refused because of a Stop pressed meanwhile: keep its 'Not started: stopped from the window'
       if (what === 'stop') this.msg = d.ok ? (this.msg.length && this.msg[0].startsWith('Not started') ? this.msg.concat(['Stopped.']) : ['Stopped.']) : [d.message || 'refused'];
       else this.msg = d.ok ? [] : [d.message || 'refused'];
-    } catch (err) { this.msg = ['The command program does not answer.']; }
+    } catch (err) { this.msg = ['The command program does not answer.']; d = { ok: false, message: 'The command program does not answer.' }; }
     this[flag] = false;
     await this.pollCommand(port);
     this.render();
+    return d;
   }
 
   async pollCommand(port) {
-    if (!port) { this.cmd = null; this.renderBar(this.getFrame()); return; }
+    if (!port) { this.cmd = null; this.renderBar(this.getFrame()); if (this.onCommand) this.onCommand(); return; }
     try {
       const r = await fetch('http://127.0.0.1:' + port + '/status', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ token: window.PYXIS_TOKEN }) });
       this.cmd = await r.json();
     } catch (err) { this.cmd = null; }
     this.renderBar(this.getFrame());
+    if (this.onCommand) this.onCommand();
   }
 }

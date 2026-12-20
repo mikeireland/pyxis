@@ -41,7 +41,8 @@ fails = []
 ALLOWED = {"Navis", "Sinistra", "Dextra", "Test", "star", "LED", "LEDs", "mm", "px", "GB", "ERROR", "HIGH", "OVER", "OFF",
            "el_dir", "star_to_fibre.py", "allow_tracking", "false", "view3d_config.toml", "Esc", "SIMBAD", "Claude",
            "English", "dry", "run", "DRY", "RUN", "Enter", "Chrome", "Pyxis", "fps",
-           "Map_base"}                                              # a raw error code from a server, shown as it is
+           "Map_base",                                              # a raw error code from a server, shown as it is
+           "allow_jog", "X", "Y", "Z", "ROBOT_TRACK"}               # the Robots panel (2026-12-20): a switch, axes, a state
 ALLOWED |= {"alf", "bet", "gam", "del", "eps", "zet", "eta", "tet", "iot", "kap", "lam", "ksi", "omi", "rho", "sig", "tau",
             "ups", "phi", "chi", "psi", "ome"}                      # Bayer letters in SIMBAD names ("alf Eri")
 
