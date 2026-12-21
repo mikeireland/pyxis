@@ -20,6 +20,13 @@ recover    (2026-12-21) interrupted after the deputy is in place, the run tries 
            Sinistra lifted while the fine lock holds the star; the star gone from the FI camera for 100 s (a cloud);
            Navis lifted during the pupil alignment, then with --recover 1 a second interruption ends the run; Sinistra
            stopped by somebody during the search still ends the run at once, and it is left standing
+level      (2026-12-21) sloping ground, the telescope's altitude moving with the body's tilt: turning with --from stars
+           (levelling while it turns, as on the night outside) does not stop it for a wrong elevation direction any
+           more; the whole run levels first (legs lowered, no leg higher than before) and then turns; legs too short
+           for the slope: the tilt it has becomes the target, no leg goes further, and it tracks all the same; an
+           older robot_driver (no levelling target in RC.status). PYXIS_STAR_TO_FIBRE=path runs another version.
+piezo      (2026-12-21) the piezo driver without power: the run stops before the fine lock and says so; with power
+           the test passes
 single     (2026-12-20) stop --robot NAME, the 3-D view's Stop of one robot: the deputy alone (its pupil alignment, move
            to a distance, tracking and LEDs; Navis goes on tracking), Navis alone (the deputy goes on tracking and
            aligning), both as before, and a robot that is not in this run (nothing sent at all)
@@ -27,6 +34,7 @@ single     (2026-12-20) stop --robot NAME, the 3-D view's Stop of one robot: the
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -37,7 +45,7 @@ import numpy as np
 import world
 from world import World, REPO
 
-TOOL = os.path.join(REPO, "tools", "night", "star_to_fibre.py")
+TOOL = os.environ.get("PYXIS_STAR_TO_FIBRE") or os.path.join(REPO, "tools", "night", "star_to_fibre.py")   # another version
 failures = []
 
 
@@ -276,7 +284,7 @@ def calibration():
         code, text = tool(w, "run", "--target", "%.5f,%.5f" % (ra, dec), "--go", "--to", "search", "--rings", "8")
         first = w.ask(w.fs_port, "FS.status")
         check(code == 0 and "新标定像素" in text and "还没有用科学相机确认" in text, "found (point %s); the new pixel is reported" % first["point"])
-        check("的室内标定" in text, "the default is still the one of 2025")
+        check("fi_search.toml 里的标定" in text, "the default is still the one in fi_search.toml")
         code, text = tool(w, "run", "--go")
         c = w.ask(w.fs_port, "FS.calibration")
         true = w.true_pixel()
@@ -750,8 +758,157 @@ def recover():
 SET_DOWN_S = 10.0       # as in star_to_fibre.py
 
 
+def piezo():
+    """2026-12-21: the piezo driver without power (the night outside): the run stops before the fine lock and says so;
+    the search goes on holding the star; with power, the test passes and the lock comes on. The spot wanders less
+    than usual here (jitter 3), so that wandering is not taken for a piezo that moves."""
+    w = begin(jitter=3.0)
+    try:
+        ra, dec = w.star
+        code, text = tool(w, "run", "--target", "%.5f,%.5f" % (ra, dec), "--go", "--to", "search", quiet=True)
+        check(code == 0, "the run reaches the search (exit %s)" % code)
+        w.fi.dead = True
+        code, text = tool(w, "run", "--go", "--from", "lock", "--to", "lock")
+        fs = w.ask(w.fs_port, "FS.status") or {}
+        check(code == 1 and "压电没通电或没反应" in text and w.fi.flag == 0,
+              "no power on the piezos: the run stops before the fine lock and says so (exit %s)" % code)
+        time.sleep(4)
+        fs = w.ask(w.fs_port, "FS.status") or {}
+        check(fs.get("state") == "HOLDING" and list(w.fi.volts) == [44.0, 44.0],
+              "the search holds the star again, the piezos back where they were (%s, %s)" % (fs.get("state"), list(w.fi.volts)))
+        w.fi.dead = False
+        code, text = tool(w, "run", "--go", "--from", "lock", "--to", "lock")
+        check(code == 0 and "压电小测试通过" in text and w.fi.flag == 2, "with power: the test passes and the fine lock locks (exit %s)" % code)
+        tool(w, "stop", quiet=True)
+    finally:
+        w.stop()
+
+
+def sloping(w, sinistra=(3000.0, -8000.0), navis=(-9000.0, 4000.0), height=20.0, targets=(0.0, 0.0)):
+    """2026-12-21: both robots on sloping ground (arcsec), legs at `height` mm, the telescope's altitude moving with the
+    body's pitch (as on the night outside: levelling raised the tube by 2.7 deg). Levelling target 0, or that of the
+    configuration file for a robot whose RC.status does not give it (the program then reads the file)."""
+    for name, g in (("Sinistra", sinistra), ("Navis", navis)):
+        r = w.rc[name]
+        r.set_height(height)
+        r.ground, r.targets, r.tilt_alt = list(g), list(targets) if name == "Sinistra" else [0.0, 0.0], 1.0
+        if not r.report_targets:
+            with open(os.path.join(REPO, "servers", "robot_controller", "config", name + "RobotControl.toml"), encoding="utf-8") as f:
+                text = f.read()
+            r.targets = [float(re.search(r"(?m)^%s_target\s*=\s*(\S+)" % k, text).group(1)) for k in ("roll", "pitch")]
+        r.leg_max = r.legs()
+    return {n: r.legs() for n, r in w.rc.items()}
+
+
+def level_error_deg(r):
+    t = r.tilt()
+    return math.hypot(t[0] - r.targets[0], t[1] - r.targets[1]) / 3600.0
+
+
+def level():
+    level_turn()
+    if os.environ.get("PYXIS_STAR_TO_FIBRE"):
+        return              # an older version: only the first part
+    level_run()
+    level_short()
+
+
+def level_turn():
+    # 1. as on the night: the robots turn to the star without the step "level" (--from stars): they level while they
+    # turn, the altitude error grows by the tilt, and that must not be taken for a wrong elevation direction
+    w = begin()
+    try:
+        ra, dec = w.star
+        tool(w, "run", "--target", "%.5f,%.5f" % (ra, dec), "--go", "--to", "target", quiet=True)
+        # Sinistra stands so that the star's altitude error is about 0 before it levels (the star is 0.6 deg lower
+        # than where it points, and so is its tube); levelling to a pitch of 8000" then moves the tube by 2.8 deg
+        sloping(w, sinistra=(3000.0, -2160.0), targets=(0.0, 8000.0))
+        e0 = {n: level_error_deg(r) for n, r in w.rc.items()}
+        code, text = tool(w, "run", "--go", "--from", "stars", "--to", "track")
+        check(code == 0 and "set_el_dir" not in text,
+              "turning while it levels (%.1f / %.1f deg): no false alarm for the elevation direction, both track (exit %s)" % (
+                  e0["Sinistra"], e0["Navis"], code))
+        tool(w, "stop", quiet=True)
+    finally:
+        w.stop()
+
+
+def level_run():
+    # 2. the whole run: level first, then turn
+    w = begin()
+    try:
+        ra, dec = w.star
+        w.rc["Navis"].report_targets = False        # an older robot_driver on Navis
+        h0 = sloping(w)
+        progress = os.path.join(w.dir, "progress.json")
+        seen, result = set(), []
+        run = threading.Thread(target=lambda: result.append(tool(
+            w, "run", "--target", "%.5f,%.5f" % (ra, dec), "--go", "--to", "track", "--progress", progress)))
+        run.start()
+        while run.is_alive():
+            p = read_progress(progress)
+            if p.get("wait") == "level":
+                seen.add(p.get("robot"))
+            time.sleep(0.3)
+        code, text = result[0] if result else (None, "")
+        lines = text.splitlines()
+        first = lambda what: next((i for i, x in enumerate(lines) if what in x), 10 ** 6)
+        check(code == 0 and "set_el_dir" not in text, "the whole run on the slope: exit %s" % code)
+        check(seen == {"Sinistra", "Navis"}, "the 3-D view is told which robot levels (%s)" % sorted(seen))
+        check(first("三条腿一起往下降") < first("[星敏感器解星图]") and first("Sinistra 调平了") < first("[星敏感器解星图]")
+              and first("Navis 调平了") < first("[星敏感器解星图]"),
+              "both are lowered and levelled before the star images are taken")
+        over = {n: max(m - h for m, h in zip(r.leg_max, h0[n])) for n, r in w.rc.items()}
+        check(all(v < 0.5 for v in over.values()), "no leg higher than before (most: %s mm)" % ", ".join(
+            "%s %+.2f" % kv for kv in over.items()))
+        err = {n: level_error_deg(r) for n, r in w.rc.items()}
+        check(all(v < 0.25 for v in err.values()), "both level while they track (%s deg)" % ", ".join(
+            "%s %.2f" % kv for kv in err.items()))
+        check("旧版" in text, "Navis's older robot_driver: said, and the configuration file used")
+        code, text = tool(w, "run", "--go", "--to", "track", quiet=True)
+        check(code == 0 and "[先调平（只动腿）] 已经好了" in text, "the same command again: the step is done")
+        tool(w, "stop", quiet=True)
+    finally:
+        w.stop()
+
+
+def level_short():
+    # 3. legs too short for the slope (4.4 deg): the tilt it has becomes the target; no leg goes further; it tracks
+    w = begin()
+    try:
+        ra, dec = w.star
+        h0 = sloping(w, sinistra=(0.0, 16000.0))      # 4.4 deg (the step "robots" refuses more than 5)
+        s = w.rc["Sinistra"]
+        code, text = tool(w, "run", "--target", "%.5f,%.5f" % (ra, dec), "--go", "--to", "track")
+        over = [m - h for m, h in zip(s.leg_max, h0["Sinistra"])]
+        low = [h - x for h, x in zip(h0["Sinistra"], s.legs())]
+        check(code == 0 and "Sinistra：腿到头了" in text and "不硬伸腿" in text and "set_el_dir" not in text,
+              "legs too short: the tilt it has becomes the target, and it tracks (exit %s)" % code)
+        check(max(over) < 0.5 and max(low) < 30.5, "no leg higher than before (%+.2f mm) or 30 mm lower (%.1f mm)" % (max(over), max(low)))
+        check(math.hypot(*s.target_offsets) > 180 and s.state == 4 and s.st == 3,
+              "Sinistra tracks with its target moved by %.1f deg" % (math.hypot(*s.target_offsets) / 3600.0))
+        tool(w, "stop", quiet=True)
+        # the next run, the robot standing where it was: level as it is (the tilt that was set), nothing moves
+        legs1 = s.legs()
+        code, text = tool(w, "run", "--go", "--to", "level", quiet=True)
+        check(code == 0 and "[先调平（只动腿）] 已经好了" in text and max(abs(a - b) for a, b in zip(s.legs(), legs1)) < 0.1,
+              "a new run where it stood: the step is done, the legs stay (exit %s)" % code)
+        # put somewhere else (lifted, set down turned): the target goes back to the configuration, the legs are lowered
+        # only by what it can need, and do not walk down further each time
+        s.lift(3.0, turn_deg=40.0)
+        time.sleep(4.0)
+        code, text = tool(w, "run", "--go", "--to", "level", quiet=True)
+        check(code == 0 and "调平目标回到配置里的值" in text and "不硬伸腿" in text,
+              "set down elsewhere: the target back to the configuration, then the tilt it has again (exit %s)" % code)
+        check(min(s.legs()) > min(legs1) - 8.5, "the legs did not walk down by more than one lowering (%.1f -> %.1f mm)" % (
+            min(legs1), min(s.legs())))
+        tool(w, "stop", quiet=True)
+    finally:
+        w.stop()
+
+
 if __name__ == "__main__":
-    for part in sys.argv[1:] or ["chain", "faults", "elevation", "operator", "far", "manual", "early", "stopped", "single", "recover"]:
+    for part in sys.argv[1:] or ["chain", "faults", "elevation", "operator", "far", "manual", "early", "stopped", "single", "recover", "level", "piezo"]:
         print("\n===== %s" % part, flush=True)
         globals()[part]()
     print("\n%d failures%s" % (len(failures), ": " + "; ".join(failures) if failures else ""))

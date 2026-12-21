@@ -20,6 +20,8 @@ From a chosen star to its light in the fibre, one step after the other (2026-12-
 Steps:
     robots   the control loops run, the readings make sense, the motors have power
     target   --target NAME (SIMBAD) or RA,DEC in degrees; without it the target already set is used
+    level    (2026-12-21) each robot levelled with its legs only, before it turns; never pushing a leg further than
+             it can go (see below)
     stars    star tracker cameras on, one image solved on each robot: how far does it have to turn?
     track    the deputy first, then Navis: level, slew, closed loop
     align    LED flash; waits, the robots tracking, until people have put the deputy where the coarse metrology camera
@@ -27,7 +29,7 @@ Steps:
              on: the baseline turns with the sky)
     camera   fibre injection (FI) camera set for a star
     search   spiral search until the star is on the FI camera, then held on the target pixel
-    lock     tip/tilt piezos on
+    lock     tip/tilt piezos on; first (2026-12-21) each piezo pushed once: does the spot move? (--no-piezo-test)
     fibre    find the exact pixel of the fibre with the science camera
 
 A step that is already done is skipped, so after a problem the same command can simply be given again. When a step
@@ -56,6 +58,18 @@ interruption undid is done again (tracking, the LEDs and the pupil alignment, th
 times (10) and for at most RECOVER_TOTAL_MIN minutes from the first interruption; then it ends as before. A robot that
 somebody stopped (no fault) still ends the run at once, and nothing aligns a deputy before both robots track again.
 
+Level first, then turn (2026-12-21, Shan, after the night outside): the robot controller levels whenever it tracks.
+On sloping ground it levelled while it turned to the star, the tube rose by 2.7 deg, and the check for an elevation
+direction the wrong way round stopped the robot although the direction was right; and where the legs could not level it,
+it went on pushing them. Now the step "level" levels each robot first, with its legs only: the levelling target goes
+back to the robot's configuration, and while it levels no leg may go higher than it was before or more than 30 mm lower;
+when a leg gets within 1 mm of where it was, all three go down together (at most 8 mm in all), so that it has room. A leg that gets there, or
+levelling that takes more than 5 minutes, makes the tilt the robot has now its levelling target (RC.update_offsets):
+the legs stay, the robot works tilted. The same watch goes on while it turns to the star; a leg 1 mm beyond stops the
+robot. The check for a wrong elevation direction leaves out what the tilt has changed since the turn started. A robot
+lifted and set down again is levelled again before it turns. RC.status gives the levelling target from 21 December on
+(robot_driver must be built again on the robots); with an older one the configuration file is used.
+
 While the star is held on the fibre, the search server measures which pixel of the deputy's star tracker belongs to it
 and notes it down. "run" reports it at the end. It is the default for the next nights only after "calibration --save".
 """
@@ -69,8 +83,8 @@ import time
 
 from pyxis_night import Robot, altaz_now, ask, ask_json, load_setup, target_address, wrap180, HERE
 
-STEPS = ["robots", "target", "stars", "track", "align", "camera", "search", "lock", "fibre"]
-CHINESE = {"robots": "机器人就绪", "target": "设目标星", "stars": "星敏感器解星图", "track": "两台跟踪这颗星",
+STEPS = ["robots", "target", "level", "stars", "track", "align", "camera", "search", "lock", "fibre"]
+CHINESE = {"robots": "机器人就绪", "target": "设目标星", "level": "先调平（只动腿）", "stars": "星敏感器解星图", "track": "两台跟踪这颗星",
            "align": "光瞳对准", "camera": "光纤相机设成看星", "search": "螺旋搜索，把星挪到目标像素", "lock": "压电细锁",
            "fibre": "找光纤的准确位置"}
 
@@ -93,6 +107,21 @@ SEARCH_SILENT_S = 60.0      # the search server not answering this long: the ste
 RECOVER_MAX = 10            # times (--recover)
 RECOVER_TOTAL_MIN = 60.0    # minutes from the first interruption: no more tries after this
 RECOVER_PAUSE_S = 5.0       # between the interruption and the next try
+PIEZO_TEST_V = 40.0         # 2026-12-21: before the fine lock, each of Sinistra's tip/tilt piezos pushed by this ...
+PIEZO_TEST_MIN_PX = 8.0     # ... must move the spot on the FI camera by this (about 24 px expected from [piezo] in
+                            # fi_search.toml; 50 V gave < 2 px that night, with the piezo driver off)
+# 2026-12-21 (Shan, the night outside): level first, then turn; never force the legs
+LEVEL_OK_DEG = 0.25         # the step "level" is done: roll and pitch this close to what the levelling works towards
+LEVEL_GOOD_DEG = 0.05       # levelling: goes on until this close, or within LEVEL_OK_DEG and the legs still
+LEVEL_STILL_S = 4.0         # for this long
+LEVEL_LOWER_MM = 8.0        # the three legs lowered together by at most this while levelling: room for the legs that go up
+LEVEL_ROOM_MM = 1.0         # ... when a leg is this close to where it was (and every leg this far from its bottom)
+LEVEL_DOWN_MAX_MM = 30.0    # no leg goes further down than this from where it was
+LEVEL_NEAR_MM = 0.3         # a leg this close to where it may go: the tilt it has now becomes the target
+LEVEL_OVER_MM = 1.0         # a leg this far beyond it: the robot is stopped
+LEVEL_TIMEOUT_S = 300.0     # not level after this: the tilt it has now becomes the target
+LEG_MM_PER_STEP = 39e-6     # RC.get_movement: z in mm; minus z is the GUI's "mm from bottom"
+LEG_TOP_MM = 40.0           # the GUI's and the 3-D view's top for Z
 
 
 class StepFailed(Exception):
@@ -155,6 +184,7 @@ class Night(object):
         self.ip = navis["ip"]
         self.ports = {"CM": navis["%sCoarseMet" % self.deputy]["port"], "FI": navis["FiberInjection"]["port"],
                       "SC": navis["ScienceCamera"]["port"],
+                      "CA": navis["ChiefAux"]["port"],
                       "FS": int(navis["FiberInjection"].get("search_port") or navis["FiberInjection"]["settings"].get("search_port", 4140))}
         self.log_file = None
         if getattr(args, "go", False) or args.command == "stop":
@@ -163,6 +193,7 @@ class Night(object):
             self.log_file = os.path.join(folder, time.strftime("star_to_fibre_%Y%m%d.log"))
         # 2026-12-18: for the 3-D view, which step and what the run waits for (run --go --progress FILE)
         self.progress_file = getattr(args, "progress", None) if getattr(args, "go", False) else None
+        self.leg_limits, self.level_offsets, self.homes, self.old_driver = {}, {}, {}, set()    # 2026-12-21: see level_one
         self.progress = {"steps": STEPS, "step": None, "wait": None, "done": False, "failed": None, "started": time.time(),
                          "deputy": self.deputy}
 
@@ -342,6 +373,240 @@ class Night(object):
         ask(ip, port, "TS.setCoordinates %.6f,%.6f" % (want[0], want[1]))
         ask(ip, port, 'TS.setTargetName "%s"' % want[2].replace('"', ""))
 
+    # -------------------------------------------------------------- 2b level
+    # 2026-12-21 (Shan, the night outside): the robot controller levels all the time it tracks, so the state machine's
+    # start_STprocess levelled while it turned. On sloping ground that raised the tube by 2.7 deg during the turn, the
+    # height error grew, and the check for a wrong elevation direction stopped Sinistra although nothing was wrong. And
+    # with too little leg left it went on pushing the legs. Now: level first, with the legs only, before the star images
+    # are taken; lower all three legs by LEVEL_LOWER_MM first, so that the ones that go up have room; never let a leg go
+    # higher than it was before or further down than LEVEL_DOWN_MAX_MM; when a leg gets there, or levelling takes longer
+    # than LEVEL_TIMEOUT_S, the tilt the robot has now becomes its levelling target (RC.update_offsets), so the legs stay.
+    @staticmethod
+    def legs(s):
+        """Height of each leg, mm (from the step counts of RC.status, as the GUI's "mm from bottom"), or None."""
+        try:
+            return [-float(v) * LEG_MM_PER_STEP for v in s["delta_motors"][3:6]]
+        except (KeyError, TypeError, ValueError, IndexError):
+            return None
+
+    @staticmethod
+    def tilt(s):
+        """(roll, pitch) the accelerometers give, arcsec, or None if they make no sense (lifted, < 15 deg as the robot asks)."""
+        try:
+            r, p = float(s["roll"]), float(s["pitch"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        return (r, p) if max(abs(r), abs(p)) < 15 * 3600.0 else None
+
+    def home_target(self, name):
+        """(roll, pitch) target in the robot's configuration file (servers/robot_controller/config), arcsec, or None."""
+        if name not in self.homes:
+            found = None
+            try:
+                with open(os.path.join(HERE, "..", "..", "servers", "robot_controller", "config", "%sRobotControl.toml" % name), encoding="utf-8") as f:
+                    text = f.read()
+                v = [re.search(r"^\s*%s\s*=\s*([-+\d.eE]+)" % k, text, re.M) for k in ("roll_target", "pitch_target")]
+                found = (float(v[0].group(1)), float(v[1].group(1))) if all(v) else None
+            except (OSError, ValueError):
+                pass
+            self.homes[name] = found
+        return self.homes[name]
+
+    def level_target(self, name, s):
+        """(roll, pitch) the robot's levelling works towards, arcsec. RC.status gives it from 21 December on, and what
+        RC.update_offsets has added to it; an older robot_driver does not: then the configuration file plus what this
+        run has changed."""
+        if "roll_target" in s and "pitch_target" in s:
+            return float(s["roll_target"]), float(s["pitch_target"])
+        if name not in self.old_driver:
+            self.old_driver.add(name)
+            self.say("注意：%s 的机器人控制程序是旧版，不报调平目标；按配置文件算。之前的运行改过目标的话，这里看不到（重新编译 robot_driver 后就有）" % name)
+        home, off = self.home_target(name) or (0.0, 0.0), self.level_offsets.get(name, (0.0, 0.0))
+        return home[0] + off[0], home[1] + off[1]
+
+    def level_error(self, name, s):
+        """Degrees from the levelling target, or None (no sensible reading)."""
+        t = self.tilt(s)
+        if t is None:
+            return None
+        g = self.level_target(name, s)
+        return math.hypot(t[0] - g[0], t[1] - g[1]) / 3600.0
+
+    def set_leg_limits(self, name, h, spare=0.0):
+        """Where each leg may go from now on, h being the heights before the legs were lowered: not higher than that
+        (plus spare), not more than LEVEL_DOWN_MAX_MM lower. The heights are the GUI's "mm from bottom": step counts
+        since the robot controller started, the legs at the bottom then (the GUI and the 3-D view count so, with the
+        top at 40 mm). While they look like that (all within -2 and LEG_TOP_MM + 5 mm), also not below 0 and not above
+        LEG_TOP_MM: a robot started with its legs up then rather levels less than it pushes a leg."""
+        plausible = all(-2.0 <= x <= LEG_TOP_MM + 5.0 for x in h)
+        self.leg_limits[name] = [(max(x - LEVEL_DOWN_MAX_MM, min(0.0, x)) if plausible else x - LEVEL_DOWN_MAX_MM,
+                                  min(x + spare, max(LEG_TOP_MM, x))) for x in h]
+
+    def leg_check(self, name, s):
+        """"over" (a leg further than LEVEL_OVER_MM beyond where it may go), "near" (within LEVEL_NEAR_MM) or ""."""
+        h, lim = self.legs(s), self.leg_limits.get(name)
+        if not h or not lim:
+            return ""
+        if any(x > hi + LEVEL_OVER_MM or x < lo - LEVEL_OVER_MM for x, (lo, hi) in zip(h, lim)):
+            return "over"
+        if any(x > hi - LEVEL_NEAR_MM or x < lo + LEVEL_NEAR_MM for x, (lo, hi) in zip(h, lim)):
+            return "near"
+        return ""
+
+    def legs_text(self, name, s):
+        h, lim = self.legs(s) or [], self.leg_limits.get(name) or []
+        return "，".join("%.1f mm（%.1f 到 %.1f）" % (x, lo, hi) for x, (lo, hi) in zip(h, lim))
+
+    def freeze(self, name, s, why):
+        """The tilt the robot has now becomes its levelling target: the legs stay where they are."""
+        t, g = self.tilt(s), self.level_target(name, s)
+        if t is None:
+            return
+        d = (t[0] - g[0], t[1] - g[1])
+        self.robots[name].rc("RC.update_offsets 0,0,%.1f,%.1f" % d)
+        o = self.level_offsets.get(name, (0.0, 0.0))
+        self.level_offsets[name] = (o[0] + d[0], o[1] + d[1])
+        self.say("%s：%s。不硬伸腿：把现在的倾斜（横滚 %.2f°，俯仰 %.2f°，离原目标 %.2f°）设为调平目标" % (
+            name, why, t[0] / 3600.0, t[1] / 3600.0, math.hypot(*d) / 3600.0))
+
+    def level_done(self):
+        parts = []
+        for name, r in self.robots.items():
+            s = r.rc_status() or {}
+            if s.get("gss_state") == "ROBOT_TRACK" and s.get("st_status", 0) != 0:
+                parts.append("%s 在转向或跟踪" % name)     # the state machine's levelling goes on: not ours to change
+                continue
+            e = self.level_error(name, s)
+            if e is None:
+                return False, "%s 的倾角读数不对（横滚 %s，俯仰 %s）" % (name, s.get("roll"), s.get("pitch"))
+            if e > LEVEL_OK_DEG:
+                return False, "%s 离调平目标还差 %.2f°：先调平（只动腿），再转向" % (name, e)
+            if name not in self.leg_limits and self.legs(s) and s.get("gss_state") != "ROBOT_TRACK":
+                self.set_leg_limits(name, self.legs(s), 2 * LEVEL_NEAR_MM)   # level already: while it turns, no leg higher
+            parts.append("%s 差 %.2f°" % (name, e))
+        return True, "都是平的：" + "，".join(parts)
+
+    def level_do(self):
+        for name, r in self.robots.items():
+            s = r.rc_status() or {}
+            if s.get("gss_state") == "ROBOT_TRACK" and s.get("st_status", 0) != 0:
+                continue
+            e = self.level_error(name, s)
+            if e is not None and e <= LEVEL_OK_DEG and s.get("gss_state") != "ROBOT_TRACK":
+                continue
+            for lifts in range(LIFTS_MAX + 1):
+                try:
+                    self.level_one(name)
+                    break
+                except Lifted as lifted:
+                    if lifts == LIFTS_MAX:
+                        raise StepFailed("%s 在调平的时候第 %d 次自己停了（%s）。如果没人碰它，就是加速度计有问题" % (
+                            name, lifts + 1, lifted.fault))
+                    self.wait_set_down(name, lifted.fault)
+        self.note(wait=None, robot=None)
+
+    def level_one(self, name):
+        """Levels one robot with its legs only (RC.track with nothing but zeros, star tracker idle), the way described
+        above. Ends with RC.stop: the robot stands, level or with the tilt it had when the legs could not go further."""
+        r = self.robots[name]
+        s = r.rc_status() or {}
+        h0 = self.legs(s)
+        if h0 is None or self.tilt(s) is None:
+            raise StepFailed("%s 的倾角或腿的读数不对（横滚 %s，俯仰 %s），不能调平" % (name, s.get("roll"), s.get("pitch")))
+        try:
+            # what the last run set as the target was for where the robot stood then: back to the configured one
+            if "roll_offset" in s and "pitch_offset" in s:
+                d = (-float(s["roll_offset"]), -float(s["pitch_offset"]))     # RC.status from 21 December on
+            else:
+                o = self.level_offsets.get(name, (0.0, 0.0))
+                d = (-o[0], -o[1])
+            if max(abs(d[0]), abs(d[1])) > 1.0:
+                r.rc("RC.update_offsets 0,0,%.1f,%.1f" % d)
+                o = self.level_offsets.get(name, (0.0, 0.0))
+                self.level_offsets[name] = (o[0] + d[0], o[1] + d[1])
+                self.say("%s：调平目标回到配置里的值（横滚 %+.0f\"，俯仰 %+.0f\"）" % (name, d[0], d[1]))
+                time.sleep(0.3)
+                s = r.rc_status() or s
+            e = self.level_error(name, s)
+            if e is None:
+                raise StepFailed("%s 的倾角读数不对（横滚 %s，俯仰 %s），不能调平" % (name, s.get("roll"), s.get("pitch")))
+            if e <= LEVEL_GOOD_DEG:
+                self.set_leg_limits(name, h0, 2 * LEVEL_NEAR_MM)
+                self.say("%s 本来就是平的（差 %.2f°）" % (name, e))
+                return
+            self.note(wait="level", robot=name)
+            # 2026-12-21: no leg higher than it was; when one gets close to that, all three go down together (at most
+            # LEVEL_LOWER_MM: that night it was 8 mm), so that it has room to go up. Lowered only when one needs it:
+            # a leg that goes down needs room too, and the legs must not walk down each time it is levelled again
+            self.set_leg_limits(name, h0)
+            self.say("%s：调平（只动腿），差 %.2f°。腿不会比开始时高；有腿快到时，三条腿一起降，最多 %.0f mm" % (
+                name, e, LEVEL_LOWER_MM))
+            r.rc("RC.set_st 0")
+            level, z, m0 = "RC.track 1,0,0,%d,0,0,0,0", 0, sum(h0) / 3.0      # as the GUI's Level button, z in mm/s
+            r.rc(level % z)
+            t0, why, seen, told = time.time(), None, [], False
+            while True:
+                time.sleep(0.5)
+                s = r.rc_status() or {}
+                if "accelerometer" in (s.get("fault") or ""):
+                    raise Lifted(name, s.get("fault"))
+                if s.get("gss_state") != "ROBOT_TRACK":
+                    raise StepFailed("%s 调平的时候停下了（%s）。有人按了停的话，就是想让它停" % (name, s.get("fault") or s.get("gss_state")))
+                e, h, now = self.level_error(name, s), self.legs(s), time.time()
+                # done: close enough, or close and the legs no longer move (too small a rate moves no motor)
+                seen = [x for x in seen if now - x[0] <= LEVEL_STILL_S] + ([(now, h)] if h else [])
+                still = bool(seen) and now - seen[0][0] >= LEVEL_STILL_S - 0.6 and all(
+                    max(x[1][k] for x in seen) - min(x[1][k] for x in seen) < 0.05 for k in range(3))
+                if e is not None and (e <= LEVEL_GOOD_DEG or (e <= LEVEL_OK_DEG and still)):
+                    self.say("%s 调平了（差 %.2f°，用了 %.0f 秒，三条腿一起降了 %.1f mm）" % (name, e, now - t0, m0 - sum(h or h0) / 3.0))
+                    break
+                legs, lim = self.leg_check(name, s), self.leg_limits[name]
+                if legs == "over":
+                    raise StepFailed("%s 的腿超出了允许的范围（%s），已停下" % (name, self.legs_text(name, s)))
+                if h:
+                    up = min(hi - x for x, (lo, hi) in zip(h, lim))
+                    down = min(x - lo for x, (lo, hi) in zip(h, lim))
+                    lowered = m0 - sum(h) / 3.0
+                    # from 1 mm of room on, down until 2.5 mm (or 8 mm in all, or a leg near its bottom)
+                    want = -1 if up < (2.5 * LEVEL_ROOM_MM if z else LEVEL_ROOM_MM) and lowered < LEVEL_LOWER_MM and down > LEVEL_ROOM_MM else 0
+                    if want != z:
+                        r.rc(level % want)
+                        z = want
+                        if z and not told:
+                            told = True
+                            self.say("%s：有腿快到开始时的高度了，三条腿一起往下降（最多 %.0f mm）" % (name, LEVEL_LOWER_MM))
+                if legs == "near" and not z:
+                    why = "腿到头了（%s）" % self.legs_text(name, s)
+                elif time.time() - t0 > LEVEL_TIMEOUT_S:
+                    why = "%.0f 秒还没调平（还差 %s°）" % (LEVEL_TIMEOUT_S, "%.2f" % e if e is not None else "?")
+                if why:
+                    if z:
+                        r.rc(level % 0)
+                    self.freeze(name, s, why)
+                    self.legs_stay(name)
+                    break
+        except BaseException:
+            r.rc("RC.stop")         # never leave it levelling on its own: nothing would watch its legs
+            raise
+        r.rc("RC.stop")
+
+    def legs_stay(self, name, seconds=3.0, timeout_s=12.0):
+        """After freeze(): the legs should stop. A leg beyond where it may go: StepFailed (the caller stops the robot)."""
+        r, seen, t0 = self.robots[name], [], time.time()
+        while time.time() - t0 < timeout_s:
+            time.sleep(0.5)
+            s = r.rc_status() or {}
+            if self.leg_check(name, s) == "over":
+                raise StepFailed("%s 设了新目标以后腿还在走，超出了允许的范围（%s），已停下" % (name, self.legs_text(name, s)))
+            h, now = self.legs(s), time.time()
+            if not h:
+                continue
+            seen = [x for x in seen if now - x[0] <= seconds] + [(now, h)]
+            if now - seen[0][0] >= seconds - 0.6 and all(max(x[1][k] for x in seen) - min(x[1][k] for x in seen) < 0.1 for k in range(3)):
+                return True
+        self.say("注意：%s 设了新目标以后腿还没完全停（%s）" % (name, self.legs_text(name, r.rc_status() or {})))
+        return False
+
     # -------------------------------------------------------------- 3 stars
     def tracking(self, name):
         s = self.robots[name].rc_status() or {}
@@ -454,17 +719,22 @@ class Night(object):
         and starts it again, instead of ending."""
         for lifts in range(LIFTS_MAX + 1):
             try:
+                if lifts:
+                    self.level_one(name)    # 2026-12-21: level first, then turn (it may stand somewhere else now)
+                    self.look(name)
                 self.track_once(name, start)
             except Lifted as lifted:
                 if lifts == LIFTS_MAX:
                     raise StepFailed("%s 在转向星的时候第 %d 次自己停了（%s）。如果没人碰它，就是加速度计有问题" % (
                         name, lifts + 1, lifted.fault))
                 self.wait_set_down(name, lifted.fault)
-                self.look(name)
                 start = True
                 continue
             if lifts:
                 self.note(wait=None, robot=None)
+            # 2026-12-21: from now on the pupil alignment and the jog move the legs on purpose: the limits of the
+            # step "level" no longer say anything (the next levelling sets new ones)
+            self.leg_limits.pop(name, None)
             return
 
     def wait_set_down(self, name, fault):
@@ -502,9 +772,25 @@ class Night(object):
             self.say("%s：开始找星流程（会调平、盲转，再进闭环跟踪）" % name)
             self.fsm_start("start_STprocess %s" % name)
         t0, state, first_alt, good, t_closed = time.time(), "", None, [], None
+        tilts, held = [], self.legs(r.rc_status() or {})
         while True:
             time.sleep(0.5)
             s = r.rc_status() or {}
+            # 2026-12-21: it levels while it turns (on a slope the tilt changes as it turns): the tilts seen since it
+            # started, and its legs, which may not go beyond where the step "level" let them
+            t = self.tilt(s)
+            if t is not None:
+                tilts.append(t)
+            legs = self.leg_check(name, s) if s.get("gss_state") == "ROBOT_TRACK" else ""
+            if legs == "over":
+                self.fsm("stop_STprocess %s" % name)
+                r.rc("RC.stop")
+                raise StepFailed("%s 转向时腿超出了允许的范围（%s），已停下，不硬伸腿。地面太斜的话换个平一点的地方" % (
+                    name, self.legs_text(name, s)))
+            h = self.legs(s)
+            if legs == "near" and h and (not held or max(abs(a - b) for a, b in zip(h, held)) > 0.1):
+                self.freeze(name, s, "转向时腿到头了（%s）" % self.legs_text(name, s))
+                held = h                # again only once they have moved since
             if s.get("st_state") and s["st_state"] != state:
                 state = s["st_state"]
                 o = s.get("st_offsets", [0, 0])
@@ -521,11 +807,13 @@ class Night(object):
                 alt = abs(s["st_offsets"][1])
                 if first_alt is None:
                     first_alt = alt
-                # with the elevation direction the wrong way round it turns away from the star
-                if alt > first_alt + 900 and alt > 1.3 * first_alt:
+                # with the elevation direction the wrong way round it turns away from the star. 2026-12-21: less what
+                # the tilt has changed since it started (levelling while it turns moves the tube too: 2.7 deg that night)
+                d = max((math.hypot(t[0] - a[0], t[1] - a[1]) for a in tilts), default=0.0) if t is not None else 0.0
+                if alt > first_alt + 900 + d and alt > 1.3 * first_alt + d:
                     self.fsm("stop_STprocess %s" % name)
-                    raise StepFailed("%s 的高度偏差越转越大（%.0f\" 变成 %.0f\"），已停下。镜头多半倒向了另一侧：发 RC.set_el_dir %d 再来" % (
-                        name, first_alt, alt, -int(s.get("el_dir", 1))))
+                    raise StepFailed("%s 的高度偏差越转越大（%.0f\" 变成 %.0f\"，调平带来的变化最多 %.0f\"），已停下。镜头多半倒向了另一侧：发 RC.set_el_dir %d 再来" % (
+                        name, first_alt, alt, d, -int(s.get("el_dir", 1))))
                 good = [(t, e) for t, e in good if time.time() - t < 8] + [(time.time(), self.error_arcsec(s))]
                 values = sorted(e for _, e in good if e is not None)
                 if len(values) >= 8 and values[len(values) // 2] < TRACK_OK_ARCSEC:
@@ -753,6 +1041,12 @@ class Night(object):
                 name = "Navis" if "Navis" in lifted else lifted[0]
                 self.note(wait="retrack", robot=name)
                 self.say("%s 放好了（两颗灯 %.0f 秒没动）：重新开始跟踪，它会先调平、再转向星。手离开它" % (name, SET_DOWN_S))
+                try:
+                    self.level_one(name)    # 2026-12-21: level first, then turn
+                except Lifted:
+                    self.note(wait="place", robot=None)
+                    leds = Leds()
+                    continue                # lifted again while it levels: wait for it as before
                 self.look(name)
                 self.track_one(name, start=True)
                 told.discard(name)
@@ -929,9 +1223,95 @@ class Night(object):
         return bool(d.get("locked")), "星在画面里 %.0f%% 的时间，离目标 %.1f 像素，压电 %.0f、%.0f V%s" % (
             100 * d.get("found", 0), d.get("rms_px", 0), v[0], v[1], ("，" + t["chief_aux_error"]) if t.get("chief_aux_error") else "")
 
+    def fi_spot(self, n=3, timeout_s=8.0):
+        """Median (x, y) of the star on the FI camera (full-sensor pixels) over the next n images in which it is
+        found, or None. With servers/fi_search/star_detect.py, as the search sees it."""
+        if getattr(self, "detect", None) is None:
+            sys.path.insert(0, os.path.join(HERE, "..", "..", "servers", "fi_search"))
+            import star_detect      # needs opencv and numpy (the control PC has them for the 3-D view)
+            self.detect = star_detect.detect
+        p = self.ask_json("FI", "getparams") or {}
+        try:
+            offset, exposure = (int(p["offsetX"]), int(p["offsetY"])), float(p.get("exptime", 1e5)) / 1e6
+        except (KeyError, TypeError, ValueError):
+            return None
+        import cv2
+        import numpy as np
+        got, last, end = [], None, time.time() + timeout_s
+        while len(got) < n and time.time() < end:
+            r = ask(self.ip, self.ports["FI"], "FI.getlatestimage 1,0", 4000)     # as it comes: JSON in a JSON string
+            try:
+                d = json.loads(r)
+                while isinstance(d, str):
+                    d = json.loads(d)
+                raw = bytes(bytearray(d["Image"]["data"]))
+            except (TypeError, ValueError, KeyError):
+                time.sleep(0.2)
+                continue
+            if raw == last:
+                time.sleep(max(0.05, exposure / 2))
+                continue
+            last = raw
+            img = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_GRAYSCALE)
+            if img is None:
+                continue
+            f = self.detect(img, offset)
+            if f.get("found"):
+                got.append((f["x"], f["y"]))
+        if len(got) < n:
+            return None
+        return tuple(sorted(v[k] for v in got)[len(got) // 2] for k in (0, 1))
+
+    def piezo_test(self):
+        """2026-12-21 (Shan, after the night outside, where the fine lock failed because the tip/tilt piezo driver in
+        Navis's black box had no power: about 50 V moved the spot by less than 2 px, and nothing noticed): before the
+        fine lock is switched on, push Sinistra's X and Y piezo by PIEZO_TEST_V each, one after the other, and see
+        whether the spot on the FI camera moves (about 24 px expected, [piezo] px_per_V in fi_search.toml). The search,
+        which holds the star meanwhile, is paused for it, so that it does not turn the robot after a spot that the
+        piezos were meant to move. Not moving: StepFailed (somebody has to switch the piezo driver on)."""
+        r = self.ask_json("CA", "getTipTilt") or {}
+        try:
+            v0 = (float(r["Sinistra_X_V"]), float(r["Sinistra_Y_V"]))
+        except (KeyError, TypeError, ValueError):
+            raise StepFailed("ChiefAux（Navis 上的压电服务器）不回话，测不了压电，也开不了细锁")
+        paused = self.ask_json("FS", "pause 1").get("ok")
+        if paused:
+            self.wait(lambda: self.ask_json("FS", "status").get("state") == "PAUSED", 6.0)
+        moved = []
+        try:
+            for k, (axis, flag) in enumerate((("X", 2), ("Y", 3))):
+                # before, pushed, back: the spot also wanders by itself (seeing, the robot), so pushed is compared
+                # with the middle of before and back
+                at = self.fi_spot(5)
+                if at is None:
+                    raise Interrupted("光纤相机上看不到星（%s 压电测试前），测不了压电" % axis)
+                v = v0[k] + (PIEZO_TEST_V if v0[k] + PIEZO_TEST_V < 99.0 else -PIEZO_TEST_V)
+                self.ask("CA", "moveTipTiltPiezo %d,%.1f" % (flag, v))
+                time.sleep(0.5)
+                there = self.fi_spot(5)
+                self.ask("CA", "moveTipTiltPiezo %d,%.1f" % (flag, v0[k]))
+                time.sleep(0.5)
+                back = self.fi_spot(5)
+                if there is None or back is None:
+                    raise Interrupted("压电 %s 推了 %.0f V 以后，光纤相机上看不到星了" % (axis, v - v0[k]))
+                mid = ((at[0] + back[0]) / 2.0, (at[1] + back[1]) / 2.0)
+                moved.append((axis, math.hypot(there[0] - mid[0], there[1] - mid[1]), v - v0[k]))
+        finally:
+            self.ask("CA", "moveTipTiltPiezo 2,%.1f" % v0[0])
+            self.ask("CA", "moveTipTiltPiezo 3,%.1f" % v0[1])
+            if paused:
+                self.ask_json("FS", "resume")
+        text = "，".join("%s 推 %+.0f V 光斑动了 %.1f 像素" % (a, dv, px) for a, px, dv in moved)
+        if any(px < PIEZO_TEST_MIN_PX for _, px, _ in moved):
+            raise StepFailed("压电没通电或没反应：%s（正常约 %.0f 像素，至少要 %.0f）。先查 Navis 黑盒子里压电驱动的电源，再运行同一条命令" % (
+                text, PIEZO_TEST_V * 0.6, PIEZO_TEST_MIN_PX))
+        self.say("压电小测试通过：%s" % text)
+
     def lock_do(self):
         flag = 1 if self.deputy == "Dextra" else 2
         d, t = self.lock_state()
+        if not d.get("on") and self.deputy == "Sinistra" and getattr(self.args, "piezo_test", True):
+            self.piezo_test()
         if not d.get("on"):
             reply = self.ask("FI", "enable_tiptiltservo %d" % flag, SLOW_MS) or "不回话"
             self.say("开细锁：%s" % reply)
@@ -1021,7 +1401,7 @@ class Night(object):
     @staticmethod
     def calibration_from(text):
         m = re.search(r"saved on (.+)", text)
-        return " %s 存的标定" % m.group(1) if m else " 2025 年 10 月的室内标定（fi_search.toml）"
+        return " %s 存的标定" % m.group(1) if m else " fi_search.toml 里的标定（2026-12-21 Achernar 实测）"
 
     def calibration_report(self, wait_s):
         """At the end of "run": wait until the pixel has been measured in this hold, then tell."""
@@ -1244,6 +1624,8 @@ def main(argv=None):
     p.add_argument("--recover", type=int, default=RECOVER_MAX,
                    help="interrupted from the pupil alignment on (lifted, star lost, search or lock failing): try again "
                         "by itself at most so many times (0: end the run as before)")
+    p.add_argument("--no-piezo-test", dest="piezo_test", action="store_false",
+                   help="do not push the tip/tilt piezos once before the fine lock to see that they move the spot")
     p = sub.add_parser("watch", help="read-only: one line every few seconds")
     p.add_argument("--every", type=float, default=5.0)
     p.add_argument("--seconds", type=float, default=0.0, help="stop after this long (0: until interrupted)")
@@ -1258,7 +1640,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     for name, value in (("target", None), ("name", None), ("exposure", 20.0), ("gain", 24.0), ("rings", "4,8,13"),
                         ("place_wait", PLACE_WAIT_MIN), ("progress", None), ("max_turn", 45.0), ("robot", None),
-                        ("recover", RECOVER_MAX)):
+                        ("recover", RECOVER_MAX), ("piezo_test", True)):
         if not hasattr(args, name):
             setattr(args, name, value)
     if args.robot and args.robot not in ("Navis", args.deputy):

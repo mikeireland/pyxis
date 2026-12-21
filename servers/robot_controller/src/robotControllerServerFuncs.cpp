@@ -69,6 +69,7 @@ double g_az = 0.0;
 double g_alt = 60.0;
 double g_posang = 0.0;
 double g_az_off = 0.0;
+double g_roll_off = 0.0, g_pitch_off = 0.0; // 2026-12-21: what RC.update_offsets has added to the levelling targets
 double g_alt_off = 0.0;
 
 double g_yaw_target = 0.0;
@@ -391,6 +392,8 @@ struct RobotControlServer {
 		g_alt_off += altitude;
 		g_config.roll_target += rollval;
 		g_config.pitch_target += pitchval;
+		g_roll_off += rollval;
+		g_pitch_off += pitchval;
 		return;
 	}
 
@@ -561,6 +564,11 @@ namespace nlohmann {
         static void to_json(json& j, const Status& L) {
             j = json{{"roll", L.roll},
 			{"pitch", L.pitch},
+            // 2026-12-21: what the levelling works towards (config, plus RC.update_offsets since the start), so that
+            // star_to_fibre.py can set the tilt it has now as the target when the legs cannot level it any further,
+            // and set it back to the configured one before it levels again
+            {"roll_target", g_config.roll_target}, {"pitch_target", g_config.pitch_target},
+            {"roll_offset", g_roll_off}, {"pitch_offset", g_pitch_off}, // the targets less these: the config file's
             {"delta_motors", L.delta_motors},
             {"loop_status", static_cast<int>(L.loop_status)}, // RC GSS number
             {"gss_state", to_string(L.loop_status)},          // RC GSS name

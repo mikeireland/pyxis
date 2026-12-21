@@ -1046,6 +1046,88 @@ standing.
 
 To use it: `git pull` on the control PC (the Robot View starts `star_to_fibre.py` from there). Nothing on the robots.
 
+## 7u. star_to_fibre.py: level first, then turn; never push a leg further than it can go (21 December)
+
+Asked by Shan after the night outside (21 December). The robot controller levels whenever it tracks, so the state
+machine's `start_STprocess` levelled while it turned to the star. On sloping ground the levelling raised Sinistra's tube
+by about 2.7 deg during the turn, the altitude error grew, and the check for an elevation direction the wrong way round
+stopped it ("镜头倒向另一侧：发 RC.set_el_dir 1") although the direction was right. Where the legs could not level it, the
+controller went on driving them. That night it was done by hand: lower the legs by 8 mm, level, and where levelling
+could not finish, make the tilt it had the target.
+
+**`tools/night/star_to_fibre.py`**:
+- New step `level` after `target`, before `stars` (the star images are taken level). For each robot that does not
+  track: the levelling target goes back to the configured one (a target set by an earlier run was for where the robot
+  stood then); then `RC.set_st 0` and `RC.track 1,0,0,0,0,0,0,0` (the GUI's Level button: nothing but the levelling)
+  until it is within 0.05 deg, or within 0.25 deg with the legs no longer moving, and `RC.stop`. While it levels no leg
+  may go higher than it was before the step or more than 30 mm lower (heights as the GUI's "mm from bottom", step counts
+  since the robot controller started: while they look like that, also not below 0 or above 40 mm, the GUI's top). When a leg gets within 1 mm of where it was, all three go down together (`RC.track 1,0,0,-1,...`, at most
+  8 mm in all; only then, because a leg that goes down needs room too, and so that the legs do not walk down each time
+  it is levelled again). A leg within 0.3 mm of where it may go (and no more lowering), or more than
+  5 minutes, makes the tilt it has now the target (`RC.update_offsets 0,0,droll,dpitch`): the legs stay, the robot works
+  tilted; a leg 1 mm beyond stops it. Lifted meanwhile: waits until it is set down, as when it turns. The step is done
+  when every robot is within 0.25 deg of its target (or tracks already); a robot level already does not move.
+- While it turns to the star (`track_once`) the same watch: a leg near where it may go makes the tilt the target again;
+  1 mm beyond, `stop_STprocess` and `RC.stop`, and the step fails. Once it tracks, the legs are no longer watched (the
+  pupil alignment and the jog move them on purpose).
+- The check for a wrong elevation direction now leaves out what the tilt has changed since the turn started:
+  `alt > first + 900" + d and alt > 1.3 first + d`, d the largest change of roll and pitch seen.
+- A robot lifted and set down again (while it turns, or while the deputy is put in place) is levelled again before it
+  turns.
+- `--progress`: `wait: "level"` with the robot.
+
+**`servers/robot_controller` (robotControllerServerFuncs.cpp)**: `RC.status` also gives `roll_target`, `pitch_target`
+(what the levelling works towards) and `roll_offset`, `pitch_offset` (what `RC.update_offsets` has added to them).
+Without them (robot_driver not built again) star_to_fibre.py takes the targets from the configuration file on the
+control PC plus what the same run has changed, and says so; a target changed by an earlier run is then not seen.
+
+**Robot View (`tools/view3d/web/js/pick.js`)**: "Sinistra 在调平（只动腿），然后才转向星。手离开它。" while it does.
+
+**`tools/view3d/sim/world.py`**: the simulated robots stand on ground with a slope, have legs (with ends if a test sets
+them) and level in ROBOT_TRACK as robotThread.cpp does; the tilt moves the telescope's altitude if a test says so.
+
+Tested offline only (simulated robots), on Linux: `sim/test_chain.py level` (new). On 8d467eb the first part stops
+Sinistra with "发 RC.set_el_dir 1", as on the night; with this change it tracks. RESULTS_PLACEHOLDER
+
+To use it: `git pull` on the control PC. On the robots, robot_driver built again (for the levelling targets in
+`RC.status`); without that it works with the configuration files.
+
+## 7v. star_to_fibre.py: a short test of the tip/tilt piezos before the fine lock (21 December)
+
+Asked by Shan after the night outside: the fine lock failed because the piezo driver in Navis's black box had no power.
+About 50 V moved the spot on the FI camera by less than 2 px; nothing noticed, and the search turned Sinistra every
+3-4 s after a spot that the piezos were meant to move. Once powered, both axes moved the spot as expected.
+
+**`tools/night/star_to_fibre.py`**, step `lock`, before `FI.enable_tiptiltservo` (Sinistra only): the search, which
+holds the star, is paused (`FS.pause`); `CA.moveTipTiltPiezo 2` (X), then `3` (Y), each pushed by 40 V from where it is
+(down if that would pass 99 V) and back; the spot on the FI camera is found in 5 images before, while pushed and back
+(`servers/fi_search/star_detect.py`, as the search does; opencv and numpy on the control PC), and the pushed place is
+compared with the middle of before and back (the spot wanders by itself). Less than 8 px on either axis (about 24 px
+expected from `[piezo] px_per_V`): the run ends, "压电没通电或没反应：X 推 +40 V 光斑动了 2.3 像素 …（正常约 24 像素，至少要 8）。
+先查 Navis 黑盒子里压电驱动的电源"; nothing else needs a person there. The piezos go back to where they were and the search
+holds again in any case. The star not seen on the FI camera: interrupted (the run tries again). `--no-piezo-test`
+leaves it out. ChiefAux not answering: the step fails (the lock could not work either).
+
+**`tools/view3d/sim/world.py`**: `CA.moveTipTiltPiezo`; `fi.dead` for a piezo driver without power.
+
+## 7w. The spiral search starts where the star was on the sky on 21 December (21 December)
+
+`servers/fi_search/fi_search.toml` `[centre] pixel` from [757.7, 555.9] (October 2025, in the lab) to [729.6, 519.5]:
+with the slope kept, this gives (753.6, 547.5) at a tilt of 31.3 deg, where Sinistra's star tracker had the star while
+it was on the fibre's target pixel on the night outside (Achernar at 58.7 deg, baseline 1.03 m, +-1 px; the laptop's
+`Data\Night_2026-12-21\star_calibration_2026-12-21.json`), 10.9' from where the old line put it. A calibration saved
+with `calibration --save` (calibration.json on Navis) still comes first. The simulated world keeps the star where it
+was relative to the start. star_to_fibre.py names the default "fi_search.toml 里的标定（2026-12-21 Achernar 实测）".
+
+## 7x. SIMBAD: the South African mirror first, and the one that answered last remembered (21 December)
+
+Asked by Shan (it was the one that worked on 9 December). `gui/classes/simbad_mirror.py`: the order is
+simbad.idia.ac.za, simbad.cds.unistra.fr, simbad.harvard.edu; the server that answered last is tried first, now also
+after a restart: kept in `~/.pyxis/simbad_server.txt` (`PYXIS_SIMBAD_GOOD_FILE` for another place), shared by the GUI,
+star_to_fibre.py, pyxis_night.py and the Robot View's lookup (`tools/view3d/lookup.py`, which keeps its limits of 8 s
+a server and 25 s in all). That night none of the three answered (idia no connection, Harvard no data, CDS 404), so
+this is tested with a stand-in for astroquery only (`tests/test_lookup.py`).
+
 ## 8. Still open / not verified
 
 - The closed loop ran on Navis and Sinistra on 9 December with proportional gains only. The PI loop of 7j has

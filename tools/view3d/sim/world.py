@@ -35,6 +35,9 @@ ST = {0: "ST_IDLE", 1: "ST_READY_TO_SLEW", 2: "ST_SLEW_BLIND", 3: "ST_SLEW_CLOSE
 ARC = 206265.0
 YAW_STEP, EL_STEP = 0.068755, 0.090
 DIST = np.array([295, 295, 295, 39, 39, 39, 436])
+ACT_RADIUS, COS30, SIN30 = 0.1705, 0.8660254037844386, 0.5    # as servers/robot_controller/include/Globals.h
+LEG_A, LEG_B = np.array([COS30, 0.0, -COS30]), np.array([-SIN30, 1.0, -SIN30])  # UpdateBFFVelocityAngle: roll, pitch
+LEG_MM = 39e-6              # mm per step of a linear actuator (RC.get_movement)
 
 
 def free_port():
@@ -104,6 +107,19 @@ class RC(Server):
         self.fault = ""
         self.in_air_until = 0.0            # lifted by somebody until then (see lift)
         self.hidden_yaw = 0.0              # yaw steps the robot has been turned by hand: its step counts do not see it
+        # 2026-12-21: the ground and the legs. ground: the slope (arcsec, roll and pitch when the robot points at
+        # heading 0; it turns with the robot). The accelerometers read the ground less what the legs take out, and
+        # in ROBOT_TRACK the controller levels towards its targets (robotThread.cpp track(): roll_gain -0.05). The
+        # legs stop at leg_top / 0 mm (the real ones have no such protection: see leg_max). The defaults read 10",
+        # -20" with the targets there: nothing moves, as before.
+        self.ground = [10.0, -20.0]
+        self.targets = [10.0, -20.0]
+        self.target_offsets = [0.0, 0.0]    # what RC.update_offsets has added to targets
+        self.report_targets = True          # RC.status roll_target, pitch_target, roll_offset, pitch_offset (robot_driver
+                                            # from 2026-12-21)
+        self.leg_top, self.leg_bottom = 1e6, -1e6   # mm; no ends unless a test sets them
+        self.leg_max = [-1e6] * 3           # the highest each leg has been, mm
+        self.tilt_alt = 0.0                 # the telescope's altitude moves by this times the body's pitch
         super().__init__()
         threading.Thread(target=self._motors, daemon=True).start()
 
@@ -120,6 +136,26 @@ class RC(Server):
     def in_air(self):
         return time.time() < self.in_air_until
 
+    def legs(self):
+        """How far each leg is up from its bottom, mm."""
+        return [float(-v * LEG_MM) for v in self.steps[3:6]]
+
+    def heading(self):
+        """Degrees the body has turned from heading 0 (step counts and a turn by hand)."""
+        return (self.steps[0] + self.steps[1] + self.steps[2] + self.hidden_yaw) * YAW_STEP / 3600.0
+
+    def tilt(self):
+        """(roll, pitch) the accelerometers read, arcsec: the ground under the body less what the legs take out."""
+        h = math.radians(self.heading())
+        g = (math.cos(h) * self.ground[0] + math.sin(h) * self.ground[1], -math.sin(h) * self.ground[0] + math.cos(h) * self.ground[1])
+        e = np.array(self.legs()) * 1e-3
+        return (g[0] - float(LEG_A @ e) / (1.5 * ACT_RADIUS) * ARC, g[1] - float(LEG_B @ e) / (1.5 * ACT_RADIUS) * ARC)
+
+    def tilt_el_steps(self, sense=None):
+        """Goniometer steps the body's tilt adds to where the telescope points (the sky sees it, the controller not).
+        sense: how the sky turns steps into altitude (el_true for the true sky; RC.status's el_dir for sim_sky.py)."""
+        return (self.el_true if sense is None else sense) * self.tilt_alt * self.tilt()[1] / EL_STEP
+
     def _abort(self):
         self.fault = "the accelerometer readings make no sense (roll 31000.000000\", pitch -42000.000000\")"
         self.state, self.st, self.gains, self.ys, self.es = 2, 0, [0.0] * 4, 0.0, 0.0
@@ -135,8 +171,11 @@ class RC(Server):
             with self.lk:
                 v = np.trunc(15000.0 * np.trunc(1000.0 * np.trunc(self.raw) / 32767.0))
                 f = np.sign(v) * np.floor(np.abs(v) / DIST)
+                before = self.steps.copy()
                 self.steps += f * dt
-                w = f * DIST * 1e-6 * dt   # mm
+                self.steps[3:6] = np.clip(self.steps[3:6], -self.leg_top / LEG_MM, -self.leg_bottom / LEG_MM)  # a leg at its end stops
+                self.leg_max = [max(m, e) for m, e in zip(self.leg_max, self.legs())]
+                w = (self.steps - before) * DIST * 1e-6   # mm
                 self.y_mm += (-2 * w[0] + w[1] + w[2]) / 3.0
                 self.z_mm += -(w[3] + w[4] + w[5]) / 3.0
                 if self.on:
@@ -202,7 +241,13 @@ class RC(Server):
             yaw, el = yaw + yc + yn, el + self.el_dir * (ec + en)
         y, x, z = [1e-3 * V["v"] * V[k] for k in "yxz"]
         s3, c3, spin = math.sin(math.pi / 3), math.cos(math.pi / 3), yaw / ARC * 0.295
-        m = [-y - spin, -x * s3 + y * c3 - spin, x * s3 + y * c3 - spin, -z, -z, -z, el / ARC]
+        act = np.full(3, z)
+        if self.state == 4 and not self.in_air():
+            r, p = self.tilt()        # levelling (track(): angle_target = roll_gain * (target - reading), saturated)
+            rr = limited(-0.05 * (self.targets[0] - r), 5000.0) / ARC
+            pr = limited(-0.05 * (self.targets[1] - p), 5000.0) / ARC
+            act = act + ACT_RADIUS * (LEG_A * rr + LEG_B * pr)
+        m = [-y - spin, -x * s3 + y * c3 - spin, x * s3 + y * c3 - spin, -act[0], -act[1], -act[2], el / ARC]
         self.raw = np.clip(np.array(m) * 32677.0 / 0.015, -32767, 32767)
 
     def angles(self):
@@ -213,7 +258,7 @@ class RC(Server):
     def sky_angles(self):
         """As angles(), with a turn by hand added (lift): what the sky and the coarse metrology camera see."""
         y, e = self.angles()
-        return y + self.hidden_yaw, e
+        return y + self.hidden_yaw, e + self.tilt_el_steps()
 
     def moving(self):
         with self.lk:
@@ -246,9 +291,13 @@ class RC(Server):
             if c == "status":
                 steps = [int(v) for v in self.steps]
                 steps[0] += int(round(self.hidden_yaw))     # the simulated sky follows the step counts (sim_sky.py)
+                steps[6] += int(round(self.tilt_el_steps(self.el_dir)))
                 air = self.in_air()
-                return {"roll": float(np.random.uniform(-40000, 40000)) if air else 10.0,
-                        "pitch": float(np.random.uniform(-40000, 40000)) if air else -20.0,
+                tilt = self.tilt()
+                extra = {"roll_target": self.targets[0], "pitch_target": self.targets[1], "roll_offset": self.target_offsets[0],
+                         "pitch_offset": self.target_offsets[1]} if self.report_targets else {}
+                return {**extra, "roll": float(np.random.uniform(-40000, 40000)) if air else tilt[0],
+                        "pitch": float(np.random.uniform(-40000, 40000)) if air else tilt[1],
                         "delta_motors": steps, "loop_status": self.state,
                         "gss_state": GSS[self.state], "loop_counter": self.counter, "st_status": self.st, "st_state": ST[self.st],
                         "gonio_limits": 3, "link": "ok", "fault": self.fault, "el_dir": self.el_dir, "el_dir_set": True, "el_dir_from": "config",
@@ -274,6 +323,9 @@ class RC(Server):
                 self.gains, self.ys, self.es = list(a), 0.0, 0.0
             elif c == "set_el_dir":
                 self.el_dir = int(a[0])
+            elif c == "update_offsets":
+                self.targets = [self.targets[0] + a[2], self.targets[1] + a[3]]
+                self.target_offsets = [self.target_offsets[0] + a[2], self.target_offsets[1] + a[3]]
             elif c == "receive_AlignmentError":
                 if self.state == 4:
                     V["x"], V["v"] = V["x"] * V["v"], 1.0
@@ -417,13 +469,14 @@ class FI(Camera):
         self.w = world
         self.target = {1: [595.0, 436.0], 2: [633.0, 632.0]}
         self.volts, self.flag, self.before = np.array([-12.0, -12.0]), 0, None
-        self.hist, self.hide, self.peak = [], False, 80.0
+        self.hist, self.hide, self.peak, self.dead = [], False, 80.0, False
         super().__init__("FI", exptime=100000.0, gain=1.0, width=500, height=600, offsetX=420, offsetY=252)
         threading.Thread(target=self._servo, daemon=True).start()
 
     def spot(self):
+        """2026-12-21: dead: the piezo driver has no power (as on the night outside): the voltages change, the piezos not."""
         p = self.w.star_on_fi()
-        return None if p is None else p + self.M @ (self.volts - 44.0)
+        return None if p is None else p + self.M @ ((np.array([44.0, 44.0]) if self.dead else self.volts) - 44.0)
 
     def visible(self, p):
         return p is not None and not self.hide and 584 < p[0] < 837 and 520 < p[1] < 737
@@ -557,6 +610,11 @@ class Aux(Server):
             return {"PC_voltage": 12800, "PC_current": 600, "Motor_voltage": 12700, "Motor_current": self.motor + int(np.random.normal(0, 8))}
         if m.startswith("CA.centreTipTilt"):
             self.w.fi.volts = np.array([44.0, 44.0])
+        if m.startswith("CA.moveTipTiltPiezo"):            # 2026-12-21: 2 Sinistra X, 3 Sinistra Y
+            a = args(m)
+            if int(a[0]) in (2, 3) and -12.0 <= a[1] < 100.0:
+                self.w.fi.volts[int(a[0]) - 2] = float(a[1])
+            return {"msg": "ok"}
         if m.startswith(("CA.getTipTilt", "CA.centreTipTilt")):
             v = self.w.fi.volts
             return {"Dextra_X_V": 44.0, "Dextra_Y_V": 44.0, "Sinistra_X_V": float(v[0]), "Sinistra_Y_V": float(v[1]),
@@ -588,6 +646,11 @@ class World(object):
     def __init__(self, jitter=10.0, hidden=(77.0, 8.0), drift=(0.03, -0.02)):
         self.dir = tempfile.mkdtemp(prefix="pyxis_chain_")
         self.A, self.hidden, self.drift = np.array([[20.0, -10.0], [12.0, 19.0]]), np.array(hidden), np.array(drift)
+        # 2026-12-21: [centre] pixel in fi_search.toml was moved to the calibration on the sky; the star stays where it
+        # was from where the search starts (hidden was chosen for the pixel of October 2025, 757.7, 555.9)
+        with open(os.path.join(REPO, "servers", "fi_search", "fi_search.toml"), encoding="utf-8") as h:
+            c = re.search(r"(?m)^pixel\s*=\s*\[\s*([-\d.]+)\s*,\s*([-\d.]+)\s*\]", h.read())
+        self.hidden = self.hidden + np.array([float(c.group(1)) - 757.7, float(c.group(2)) - 555.9])
         self.fibre = np.array([636.2, 629.9])       # where the light really goes in; the target starts at (633, 632)
         self.jitter, self.err, self.err2, self.t_err, self.t0 = jitter, np.zeros(2), np.zeros(2), time.time(), time.time()
         self.sky = self.looked_at = None

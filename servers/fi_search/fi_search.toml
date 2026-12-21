@@ -21,7 +21,11 @@ science_camera      = "192.168.1.3:4106"     # only for FS.fibre
 # telescope vertical, (783.2, 585.6) at a tilt of 33.2 deg. The straight line between them is an assumption,
 # and so is that the telescope leans the same way as it did then (the other way: negative slopes).
 # A calibration made on the sky and saved with FS.calibration_save (calibration.json) is used instead of `pixel`.
-pixel = [757.7, 555.9]
+# 2026-12-21, on the sky (Achernar, altitude 58.7 deg, the telescope tilted 31.3 deg, baseline 1.03 m): the star on the
+# fibre's target pixel with Sinistra's star tracker at (753.6, 547.5) +- 1 px, 10.9' from where the line above put
+# it, (781.7, 583.9). `pixel` moved so that the line goes through it; the slope is still that of October 2025.
+# Before: pixel = [757.7, 555.9]
+pixel = [729.6, 519.5]
 slope = [0.767, 0.896]
 
 [calibration]                   # see calibration.py: the pixel is measured again while the star is held on the fibre

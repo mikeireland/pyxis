@@ -19,7 +19,7 @@ const STEPS_ZH = ['就绪', '设目标', '解星图', '转向', '跟踪', '摆�
 const steps = () => T(STEPS_EN, STEPS_ZH);
 const ALL_DONE = STEPS_EN.length;
 // star_to_fibre.py's steps (its progress file) -> the steps above; 'track' and 'align' are told apart below
-const FROM_TOOL = { robots: 0, target: 1, stars: 2, track: 3, align: 5, camera: 7, search: 7, lock: 8, fibre: 9 };
+const FROM_TOOL = { robots: 0, target: 1, level: 1, stars: 2, track: 3, align: 5, camera: 7, search: 7, lock: 8, fibre: 9 };
 
 function mmss(s) { s = Math.max(0, Math.round(s)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
@@ -130,6 +130,11 @@ export class Picker {
       const n = r.n ? ' (' + r.n + ' / ' + r.max + ')' : '', zn = r.n ? '（第 ' + r.n + ' 次，最多 ' + r.max + ' 次）' : '';
       return T('Interrupted: the run tries again by itself' + n + '. Hands off the robots.',
                '被打断了' + (r.why ? '：' + r.why : '') + '。程序自动重来' + zn + '。别碰机器人。');
+    }
+    if (p.wait === 'level') {
+      // 2026-12-21: star_to_fibre.py levels each robot with its legs first, then turns it
+      const r = p.robot || dep;
+      return T(r + ' is levelling (legs only) before it turns. Hands off it.', r + ' 在调平（只动腿），然后才转向星。手离开它。');
     }
     if (p.wait === 'retrack') {
       const r = p.robot || dep;
