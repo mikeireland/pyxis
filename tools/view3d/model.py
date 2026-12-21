@@ -596,6 +596,7 @@ class Model:
                              "tau_deg": 0.0, "pointing": None, "pointing_from": "none", "line": None, "reply": "not asked",
                              "max_tilt_deg": float(self.rcfg[n].get("max_tilt_deg", 45.0)), "sides": self.rcfg[n].get("sides", ["+", "-"])}
 
+        baseline = self.baseline_limits(align)
         stage, stage_text = self.stage(panel, fs_fresh, cm_proc, rng, robots)
         search = self.search_plot(now, fs_fresh, robots)
         fiber = self.fiber_plot(now, fs_fresh)
@@ -617,6 +618,7 @@ class Model:
             "made_from_logs": self.store.answer("meta", "about")[1] is not None,
             "target": tgt, "panel": panel, "warnings": warnings, "sim_sky": sims, "baseline_m": self.baseline_m,
             "robots": robots, "order": [n for n, _ in self.roster], "deputy": self.deputy, "ideal": ideal, "align": align,
+            "baseline": baseline,
             "search": search, "fiber": fiber, "sun_alt_deg": sun_alt, "daylight": sun_alt > 0,
             "site": {"lat_deg": self.site.lat, "lon_deg": self.site.lon},
             "reach": {"common_min_alt_deg": common, "min_target_alt_deg": float(self.lim.get("min_target_alt_deg", 45.0)),
@@ -634,12 +636,35 @@ class Model:
             return None if t is None else round(now - t, 1)
         frame["ages"] = {"fsm_cm": age("FSM", "fsm_status CM"), "fsm_st": age("FSM", "fsm_status ST"),
                          "range": age("FSM", "range_status"), "power": age("FSM", "power_status"),
+                         "limits": age("FSM", "baseline_limits"),
                          "motor": age("FSM", "motor_status"), "search": age("FS", "FS.status"),
                          "target": age("TS", "TS.getCoordinates")}
         self.events_for(frame)
         frame["events"] = list(self.events)
         self.last = frame
         return frame
+
+    # ------------------------------------------------------------------ baseline limits (2026-12-21)
+    def baseline_limits(self, align):
+        """{deputy: {"min_mm", "max_mm", "from", "d_mm", "outside", "trip"}} from the state machine's baseline_limits
+        (gui/fsm.py: the distance from Navis each deputy must stay within, its board); None when it has not answered
+        (a state machine from before 21 December). d_mm: the coarse metrology distance now (None: LEDs not updating);
+        outside: "near", "far", or "" inside (None: not known)."""
+        _, lims = self._json("FSM", "baseline_limits")
+        if not isinstance(lims, dict):
+            return None
+        out = {}
+        for n in self.deputies:
+            b = lims.get(n)
+            lo, hi = (_num(b.get("min_mm")), _num(b.get("max_mm"))) if isinstance(b, dict) else (None, None)
+            if lo is None or hi is None:
+                continue
+            d = (align.get(n) or {}).get("d_mm")
+            outside = None if d is None else ("near" if d < lo else "far" if d > hi else "")
+            trip = b.get("trip") if isinstance(b.get("trip"), dict) else None
+            out[n] = {"min_mm": lo, "max_mm": hi, "from": b.get("from"), "d_mm": d, "outside": outside,
+                      "trip": None if trip is None else {k: trip.get(k) for k in ("what", "d_mm", "age_s")}}
+        return out or None
 
     # ------------------------------------------------------------------ the two safety switches (2026-12-21)
     def take_switches(self, tracking, jog):

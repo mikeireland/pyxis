@@ -120,9 +120,20 @@ const EXACT = {
   'Jog switched off': '点动开关关掉了',
   // the baseline box
   'not a number': '不是数字', '0.5 to 2.5 m': '要在 0.5 到 2.5 米之间',
+  // the baseline limits (view_command.py /limits and the jog, 2026-12-21)
+  'Limits: 0.5 to 2.5 m, the smaller first': '限位：0.5 到 2.5 米，小的在前',
+  'The state machine does not answer': '状态机不回话', "The state machine's address cannot be read": '读不到状态机的地址',
+  'Set': '设好了',
+  'give two distances in mm.': '要给两个距离（毫米）。', 'the limits must be between 500 and 2500 mm.': '限位要在 500 到 2500 毫米之间。',
+  'the largest distance must be at least 20 mm more than the smallest.': '大的距离要比小的至少多 20 毫米。',
 };
 
 const PAT = [
+  // the baseline limits (2026-12-21): the jog stopped or refused (view_command.py), the state machine refusing a value
+  [/^(\S+) is (\S+) m from Navis: (closer|further) than its baseline limits \((\S+)-(\S+) m, its board\)(: jog it the other way)?$/,
+    m => `${m[1]} 离 Navis ${m[2]} 米，${m[3] === 'closer' ? '太近' : '太远'}，超出限位 ${m[4]}–${m[5]} 米（它的板子）${m[6] ? '：往反方向点动' : ''}`],
+  [/^Not set: could not write (.+) \((.*)\)\.$/, m => `没设上：写不了 ${m[1]}（${m[2]}）。`],
+  [/^Not set: (.*)$/, m => `没设上：${tr(m[1])}`],
   [/^Moving (\S+) to (\S+) mm$/, m => `把 ${m[1]} 挪到 ${m[2]} mm`],
   [/^\{"error": ?"(.*)"\}$/, m => `服务器回了错误：${m[1]}`],               // a camera server's raw error
   [/^Camera Running/, () => '相机在拍'],

@@ -8,6 +8,7 @@ import { drawSearch, drawFiber } from './plots.js';
 import { Cams } from './cams.js';
 import { Picker } from './pick.js';
 import { Motion } from './motion.js';
+import { Limits } from './limits.js';
 import { altaz, fmtTime, fmtMin, minutesLeft, site } from './astro.js';
 import { T, tr, lang, setLang, onLang } from './i18n.js';
 import { parseCoords, hms, dms } from './coords.js';
@@ -43,7 +44,8 @@ const picker = new Picker($('card'), link, () => frame);
 const fresh = () => !!(frame && link.open && performance.now() - gotAt < 3000);
 const motion = new Motion($('motion'), picker, () => frame, robots, fresh);
 picker.onCommand = () => motion.update();
-window.PYXIS = { get frame() { return frame; }, scene: S, robots, picker, motion, get sky() { return sky; }, get lang() { return lang; } };   // for the tests
+const limits = new Limits(() => frame);     // 2026-12-21: the baseline limits, under "Baseline (m)"
+window.PYXIS = { get frame() { return frame; }, scene: S, robots, picker, motion, get limits() { return limits; }, get sky() { return sky; }, get lang() { return lang; } };   // for the tests
 
 // ------------------------------------------------------------------ English / 中文 (i18n.js)
 // the choice is kept by the state program (saved.json); ?lang= in the address wins and is not saved
@@ -114,6 +116,7 @@ function onFrame() {
   $('estop').style.display = f.panel.estop_active ? 'block' : 'none';
   $('estoptext').textContent = f.panel.estop ? f.panel.estop.pressed + T(': ', '：') + tr(f.panel.estop.result) : '';
   if (document.activeElement !== $('baseline')) $('baseline').value = f.baseline_m.toFixed(2);
+  limits.update();
   if (sky) sky.setReachBand(f.reach.common_min_alt_deg);
   reach.update(f);
   if (f.target && S.view === 'side' && Math.abs(S.sideAz - f.target.az_deg) > 5) S.setView('side', f.target.az_deg);

@@ -136,7 +136,8 @@ class LiveSource:
         if n % every == 0:
             self._ask(name, link, "power_status", timeout)
             self._ask(name, link, "motor_status", timeout)
-        self._ask(name, link, ("fsm_status CM", "fsm_status ST", "range_status")[n % 3], timeout)
+        # 2026-12-21: the baseline limits in turn too (each of the four every 4 x `fsm` s)
+        self._ask(name, link, ("fsm_status CM", "fsm_status ST", "range_status", "baseline_limits")[n % 4], timeout)
 
     def _cm_measure(self, deputy):
         def f(name, link, timeout):

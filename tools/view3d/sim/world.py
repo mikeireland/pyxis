@@ -420,7 +420,14 @@ class CM(Camera):
     def __init__(self, world):
         self.w, self.flash, self.offset, self.out, self.legs_mm = world, False, [9.0, -32.0], None, 1e9
         self.view_mm = (300.0, 400.0)
+        self.d0_mm = 1350.0     # 2026-12-21: the distance with Sinistra's x steps at 0 (a test puts it elsewhere)
+        self.x_sign = 1.0       # -1: as if approach_x_sign in the config were wrong
         super().__init__("CM", exptime=3000.0)
+
+    def distance(self):
+        """2026-12-21: the coarse metrology distance (d_mm) now: d0_mm, less Sinistra's +x travel from its step counts
+        (approach_x_sign = 1 in port_setup.toml: +x brings it closer to Navis)."""
+        return self.d0_mm - self.x_sign * self.w.rc["Sinistra"].movement()["x"]
 
     def sideways(self):
         """Up/down and sideways offsets (mm) of Sinistra's LEDs now, without noise."""
@@ -442,8 +449,9 @@ class CM(Camera):
                 v, h = self.sideways()
                 seen = abs(v) < self.view_mm[0] and abs(h) < self.view_mm[1]
                 jump = np.random.normal(0, 12.0, 2) if s.in_air() else np.zeros(2)
-                self.out = (t, v + n[0] + jump[0], h + n[1] + jump[1], seen, np.random.uniform(0, 1400), np.random.uniform(0, 1000))
-            _, v, h, seen, rx, ry = self.out
+                self.out = (t, v + n[0] + jump[0], h + n[1] + jump[1], seen, np.random.uniform(0, 1400), np.random.uniform(0, 1000),
+                            self.distance() + float(np.random.normal(0, 0.3)))
+            _, v, h, seen, rx, ry, d = self.out
             if not seen:
                 if c == "getLEDs":
                     return {"LED1_x": rx, "LED1_y": ry, "LED2_x": -1.0, "LED2_y": -1.0}
@@ -453,10 +461,12 @@ class CM(Camera):
                 return {"alpha_1": z, "alpha_2": z, "dlt_p": {"x": -1.0, "y": -1.0}, "alpha_t": z, "exp_alpha_t": z, "d_mm": -1.0, "d_raw_mm": -1.0}
             if c == "getLEDs":       # about 1.7 px per mm, as at 1.3 m with 2203 px/rad
                 return {"LED1_x": 686 + 1.7 * h, "LED1_y": 538 + 1.7 * v, "LED2_x": 789 + 1.7 * h, "LED2_y": 548 + 1.7 * v}
-            if c == "getDistance":
-                return {"valid": True, "d_mm": 1350.0, "d_raw_mm": 1320.0, "sep_px": 103.5, "range_scale": 1.023}
+            if c == "getDistance":      # sep_px changes with each new reading, as a real one does (goto_range needs that)
+                return {"valid": True, "d_mm": d, "d_raw_mm": d / 1.023, "sep_px": 103.5 * 1350.0 / d, "range_scale": 1.023}
             a = {"x": 0.1 + 1e-4 * v, "y": 0.1 + 1e-4 * h}
-            return {"alpha_1": a, "alpha_2": a, "dlt_p": {"x": v, "y": h}, "alpha_t": a, "exp_alpha_t": a, "d_mm": 1350.0, "d_raw_mm": 1320.0}
+            # 2026-12-21: the second LED 90 mm beside the first, as seen from d (the 3-D view needs them apart)
+            a2 = {"x": a["x"] + 90.0 / (d / 1.023), "y": a["y"]}
+            return {"alpha_1": a, "alpha_2": a2, "dlt_p": {"x": v, "y": h}, "alpha_t": a, "exp_alpha_t": a, "d_mm": d, "d_raw_mm": d / 1.023}
         return super().handle(m)
 
 

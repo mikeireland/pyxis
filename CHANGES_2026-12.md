@@ -1142,6 +1142,40 @@ star_to_fibre.py, pyxis_night.py and the Robot View's lookup (`tools/view3d/look
 a server and 25 s in all). That night none of the three answered (idia no connection, Harvard no data, CDS 404), so
 this is tested with a stand-in for astroquery only (`tests/test_lookup.py`).
 
+## 7y. Baseline limits: the deputies stay on their boards (21 December)
+
+Shan: the three robots do not stand on the ground but on three small boards; moved a little too far, a deputy goes over
+the edge. Nothing limited how far it was moved. Now each deputy has a distance from Navis it must stay within (min, max:
+the coarse metrology distance `d_mm`, camera on Navis to its LEDs, the same number as `goto_range` and the Robot View's
+"Baseline (m)").
+
+- `gui/fsm.py` holds them: `baseline_limits` (JSON: the limits, the last distance measured, the last time a limit stopped
+  something) and `set_baseline_limits <Dextra|Sinistra> <min_mm> <max_mm>` (500-2500 mm, at least 20 mm apart). Kept in
+  `gui/baseline_limits.json` beside the config (not in git); without it `baseline_min_mm` / `baseline_max_mm` in the
+  deputy's `CoarseMet` entry of `port_setup.toml`. **Not set, nothing more is limited than before (500-2500 mm, as
+  `goto_range`)**: the size of the boards is not known, and a guessed narrow default could stop a night's run (decided
+  on 21 December by a review with Fable 5.2, as Shan asked). The Robot View says "not set" and draws no arcs. Set them
+  about 3 cm inside the edges: every stop goes some 3-15 mm past a limit.
+- `goto_range` refuses a target outside them; a deputy that was put outside may only be brought back (10 mm further out
+  and it is stopped).
+- The pupil alignment sends no step while the distance it reads is outside, and stops after 3 s outside (the robot goes
+  on tracking, as with Stop Align). A reading or two outside (a light taken for an LED, 21 December) only hold those
+  steps.
+- `star_to_fibre.py`: the deputy put down outside, the run waits at the LED step and says so; pushed outside later (the
+  state machine stops its alignment), the run tries again by itself (7t) and waits the same way until it is back.
+- Robot View: two lines under "Baseline (m)" (the limits, Set, where the deputy is now, red outside); two red arcs on the
+  ground around Navis at the two distances. The X/Y/Z jog stops where the deputy leaves them; outside them it may go
+  at most 3 mm further out than the least it has been outside since (the way that took it out is refused). The Robot
+  View asks the state machine for the limits once in 12 s (four commands in turn, was three in 9 s). The command program sets them (`POST /limits`, `links.LIMIT_COMMANDS`).
+- Not limited: the old GUI's own buttons on a Robot Control tab (the person pressing them sees the robot), and anything
+  while the coarse metrology camera does not see the deputy's LEDs (then the distance is not known). **Sideways (across
+  the baseline) is not limited**, and it is the way the automatic run moves a deputy: the pupil alignment only moves it
+  sideways and up/down (`RC.receive_AlignmentError`), hardly changing the distance; the stray light of 21 December pushed
+  Sinistra sideways. A sideways limit (e.g. from the wheel step counts, `RC.get_movement`) waits for the board width.
+- Tests: `tools/view3d/sim/test_limits.py` (state machine, whole run), `tools/view3d/tests/test_limits_view.py` (command
+  program, jog, page). The simulated coarse metrology now gives a distance that follows Sinistra's x travel, and two LEDs
+  90 mm apart (the Robot View had never seen fresh LEDs in the simulation).
+
 ## 8. Still open / not verified
 
 - The closed loop ran on Navis and Sinistra on 9 December with proportional gains only. The PI loop of 7j has
@@ -1161,6 +1195,9 @@ this is tested with a stand-in for astroquery only (`tests/test_lookup.py`).
   leave it pushing the deputy (a run of the new `star_to_fibre.py` stops it after some 3 s).
 - 7r: the Robot View's jog has not moved a real robot yet; it is off until it is switched on in the window (7s) for a
   first try at 1 mm/s. The Stop of one robot has not been used on the real robots either.
+- 7v: the baseline limits do nothing until they are set in the Robot View (the boards not measured yet); sideways is
+  not limited.
+  `fsm.py` on Navis must be pulled and restarted to have them.
 
 ## Checklist for the next motion / on-sky test
 

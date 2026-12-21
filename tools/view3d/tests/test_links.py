@@ -144,6 +144,29 @@ def test_lists():
         except links.NotAllowed:
             print("      refused but should not be:", c)
     ok(n == len(JOG_OK), "jog (command program): %d of %d jog commands sent" % (n, len(JOG_OK)))
+    # 2026-12-21: the baseline limits, set in the state machine by the command program, and nothing else
+    lim_ok = ["baseline_limits", "set_baseline_limits Sinistra 1000.0 1300.0", "set_baseline_limits Dextra 950 1450"]
+    lim_refused = ["set_baseline_limits Navis 1000.0 1300.0", "set_baseline_limits Sinistra 1000.0", "goto_range Sinistra 1300",
+                   "start_CMalign Sinistra", "set_baseline_limits Sinistra 1000.0 1300.0\nquit", "set_baseline_limits Sinistra -1 1300",
+                   "set_baseline_limits Sinistra 1e3 1300", "baseline_limits Sinistra", "quit"]
+    Lm = links.Link(("127.0.0.1", port), links.LIMIT_COMMANDS)
+    n, before = 0, len(seen)
+    for c in lim_refused:
+        try:
+            Lm.ask(c, timeout=0.5)
+            print("      sent but should not be:", repr(c))
+        except links.NotAllowed:
+            n += 1
+    ok(n == len(lim_refused) and len(seen) == before, "limits (command program): %d of %d other commands refused" % (n, len(lim_refused)))
+    n = 0
+    for c in lim_ok:
+        try:
+            n += Lm.ask(c, timeout=1.0) is not None
+        except links.NotAllowed:
+            print("      refused but should not be:", c)
+    ok(n == len(lim_ok), "limits (command program): %d of %d sent" % (n, len(lim_ok)))
+    ok(links.STATE_COMMANDS.fullmatch("baseline_limits") and not links.STATE_COMMANDS.fullmatch("set_baseline_limits Sinistra 1000 1300"),
+       "the state program reads the limits and cannot set them")
 
 
 def test_no_reply():

@@ -19,6 +19,9 @@ actions, nothing else:
     POST /switch   {"token", "name", "on"          2026-12-21: the two safety switches, "tracking" (the Track button)
                     [, "confirmed"]}               and "jog" (the X/Y/Z jog), switched in the window (Robots panel).
                                                    On needs "confirmed": true (the page asks first); off never waits.
+    POST /limits   {"token", "robot",              2026-12-21: the baseline limits of a deputy (its board): the state
+                    "min_m", "max_m"}              machine's set_baseline_limits. The jog keeps to them: it stops where
+                                                   the deputy leaves them, and outside them only goes back.
 
 Track and Stop send no robot command themselves: star_to_fibre.py does. The jog is the one thing this program sends to
 a robot itself, straight to its robot control, and only what links.JOG_COMMANDS allows: RC.status, RC.get_movement,
@@ -132,6 +135,11 @@ def _num(v):
         return None
 
 
+FENCE_SLACK_MM = 3.0     # 2026-12-21: a jog that starts outside the baseline limits may go this much further out,
+FENCE_CREEP_MM = 10.0    # and all of them together this much beyond the least it has been outside since it went out
+FENCE_NOISE_MM = 1.5     # beyond that: only better, within the scatter of the distance
+
+
 class Jog(object):
     """The X, Y, Z jog of the Robots panel (2026-12-20), the one thing this program sends to a robot itself.
 
@@ -160,6 +168,8 @@ class Jog(object):
         if not self.cfg_why and (not self.addr or not self.set["speeds"]):
             self.cfg_why = "No jog: no robot or no speed for it in the config"
         self.state_url = "%s/api/frame" % cmd.origin
+        self.fence = {}                      # 2026-12-21: robot -> {"best": mm, "way": (axis, dir)} while it is outside
+                                             # its baseline limits: the least it has been outside, the way that took it out
         threading.Thread(target=self._worker, daemon=True, name="jog").start()
 
     # ------------------------------------------------------------------ for the page and the other actions
@@ -265,12 +275,29 @@ class Jog(object):
         z = _num((m or {}).get("z"))
         return None if z is None else round(-z, 1)      # "mm from bottom", to 0.1 mm as the GUI shows and compares it
 
-    def _frame(self):
+    def _frame(self, timeout=1.0):
         """align and range_moving from the state program's frame; None if it does not answer (then not refused)."""
         try:
-            return json.loads(urllib.request.urlopen(self.state_url, timeout=1.0).read())
+            return json.loads(urllib.request.urlopen(self.state_url, timeout=timeout).read())
         except Exception:
             return None
+
+    @staticmethod
+    def _beyond(f, robot):
+        """2026-12-21: (mm outside the baseline limits, distance mm, (min, max)) from the state program's frame; None
+        when not known (no frame, no limits from the state machine, or the LEDs not updating: then nothing is held back).
+        The limits are the state machine's (gui/fsm.py set_baseline_limits): the deputy's board."""
+        b = ((f or {}).get("baseline") or {}).get(robot)
+        d = ((f or {}).get("align") or {}).get(robot, {}).get("d_mm")
+        if not b or d is None:
+            return None
+        lo, hi = b["min_mm"], b["max_mm"]
+        return max(0.0, lo - d, d - hi), d, (lo, hi)
+
+    @staticmethod
+    def _beyond_text(robot, d, lim):
+        return "%s is %.2f m from Navis: %s its baseline limits (%.2f-%.2f m, its board)" % (
+            robot, d / 1000.0, "closer than" if d < lim[0] else "further than", lim[0] / 1000.0, lim[1] / 1000.0)
 
     def _worker(self):
         t_watch = 0.0
@@ -346,6 +373,17 @@ class Jog(object):
                 return self._refuse(b, "Pupil alignment is moving %s" % r)
             if a.get("range_moving"):
                 return self._refuse(b, "%s is being moved to a distance" % r)
+        # 2026-12-21: outside its baseline limits, only a jog the other way than the one that took it there
+        out0 = 0.0
+        beyond = self._beyond(f, r)
+        if beyond is not None and beyond[0] <= 0:
+            self.fence.pop(r, None)
+        elif beyond is not None:
+            fence = self.fence.setdefault(r, {"best": beyond[0], "way": None})
+            fence["best"] = min(fence["best"], beyond[0])
+            out0 = beyond[0]
+            if fence["way"] == (b["axis"], b["dir"]):
+                return self._refuse(b, self._beyond_text(r, beyond[1], beyond[2]) + ": jog it the other way")
         if b["axis"] == "z" and b["dir"] > 0:
             h = self._height(r)
             if h is None:
@@ -362,7 +400,7 @@ class Jog(object):
                 return self._refuse(b, self.ended.get(b["id"], "Released"))
             now = time.monotonic()
             self.live = {"id": b["id"], "robot": r, "axis": b["axis"], "dir": b["dir"], "speed": speed, "v": v, "how": how,
-                         "since": time.time(), "t0": now, "t_keep": now, "state": (loop, sts), "missed": 0}
+                         "since": time.time(), "t0": now, "t_keep": now, "state": (loop, sts), "missed": 0, "out0": out0}
         self.cmd.log("jog %s %s%s at %.1f mm/s (%s) for the page" % (r, "+" if v > 0 else "-", b["axis"].upper(), speed, how))
         if self._send(r, command) is None:
             # not known whether it got there: let go at once, as after a release
@@ -404,6 +442,23 @@ class Jog(object):
                 self._end(None, "%s does not say how high it is" % r)
             elif h >= self.set["z_top"]:
                 self._end(None, "%s is at the top (%.0f mm)" % (r, self.set["z_top"]))
+                return
+        # 2026-12-21: the baseline limits. Started inside, it stops where it goes out. Started outside, where it goes
+        # FENCE_SLACK_MM further out than it was, and never more than FENCE_CREEP_MM (+ slack) beyond the least it has
+        # been outside since it went out, so that jogging one way and another does not walk it off step by step; beyond
+        # that already, it may only get better (FENCE_NOISE_MM: the scatter of the distance). The way that took it out
+        # (axis and sign) is refused until it is back inside.
+        beyond = self._beyond(self._frame(0.3), r)
+        if beyond is not None and beyond[0] <= 0:
+            self.fence.pop(r, None)
+        elif beyond is not None:
+            fence = self.fence.setdefault(r, {"best": beyond[0], "way": None})
+            fence["best"] = min(fence["best"], beyond[0])
+            o = live["out0"]
+            limit = 0.0 if o <= 0 else min(o + FENCE_SLACK_MM, max(fence["best"] + FENCE_CREEP_MM + FENCE_SLACK_MM, o + FENCE_NOISE_MM))
+            if beyond[0] > limit:
+                fence["way"] = (live["axis"], live["dir"])
+                self._end(None, self._beyond_text(r, beyond[1], beyond[2]))
 
     def _end(self, jid, why, st=None):
         """Let go: read RC.status (up to 3 tries in about 1 s), then send the zero that fits the way the jog began, but
@@ -515,6 +570,29 @@ class Command:
         self._find_earlier_run()
         threading.Thread(target=self._watch_estop, daemon=True, name="estop watch").start()
         threading.Thread(target=self._tell_state, daemon=True, name="switches to the state program").start()
+
+    # ------------------------------------------------------------------ baseline limits (2026-12-21)
+    def set_limits(self, robot, lo, hi):
+        """The baseline limits of a deputy (mm from Navis, coarse metrology), set in the state machine
+        (set_baseline_limits): (ok, message, the limits it then has or None)."""
+        try:
+            setup = links.Setup(self.cfg, port_setup=self.args.fake, require_local=bool(self.args.fake))
+            link = links.Link(setup.addr["FSM"], links.LIMIT_COMMANDS)
+        except Exception as ex:
+            self.log("limits: the state machine's address cannot be read (%r)" % ex)
+            return False, "The state machine's address cannot be read", None
+        try:
+            command = "set_baseline_limits %s %.1f %.1f" % (robot, lo, hi)
+            r = link.ask(command, timeout=4.0)
+            self.log("limits: sent %s: %s" % (command, "no reply" if r is None else r.strip()[:120]))
+            if r is None:
+                return False, "The state machine does not answer", None
+            if r.strip().strip('"') not in ("None", "null", ""):
+                return False, r.strip().strip('"'), None
+            now = links.as_json(link.ask("baseline_limits", timeout=4.0)) or {}
+            return True, "Set", now.get(robot)
+        finally:
+            link.close()
 
     # ------------------------------------------------------------------ the two safety switches (2026-12-21)
     def switch_on(self, name):
@@ -906,7 +984,25 @@ def make_app(cmd):
         sw = await asyncio.get_running_loop().run_in_executor(None, cmd.set_switch, name, on)
         return reply({"ok": True, "message": ("Switched on" if on else "Switched off"), "switches": sw})
 
+    async def limits(request):
+        """2026-12-21: the baseline limits of a deputy, from the window (min_m, max_m: metres from Navis)."""
+        body, bad = await guard(request)
+        if bad:
+            return bad
+        robot = body.get("robot")
+        try:
+            lo, hi = float(body["min_m"]) * 1000.0, float(body["max_m"]) * 1000.0
+        except (KeyError, TypeError, ValueError):
+            lo = hi = None
+        if robot not in ("Sinistra", "Dextra") or lo is None or not (500.0 <= lo < hi <= 2500.0):
+            cmd.log("limits refused: bad request %r" % ({k: body.get(k) for k in ("robot", "min_m", "max_m")},))
+            return reply({"ok": False, "message": "Limits: 0.5 to 2.5 m, the smaller first"}, 400)
+        import asyncio
+        ok, msg, now = await asyncio.get_running_loop().run_in_executor(None, cmd.set_limits, robot, lo, hi)
+        return reply({"ok": ok, "message": msg, "limits": now})
+
     a = web.Application()
+    a.router.add_post("/limits", limits)
     a.router.add_post("/track", track)
     a.router.add_post("/stop", stop)
     a.router.add_post("/jog", jog)

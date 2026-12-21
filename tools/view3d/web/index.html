@@ -135,6 +135,8 @@
   <div class="row"><input id="search" type="text" data-i18n-ph placeholder="Star name" autocomplete="off" spellcheck="false"></div>
   <div id="suggest"></div>
   <div class="row" style="margin-top:4px"><span style="flex:1" data-i18n>Baseline (m)</span><input id="baseline" type="number" min="0.5" max="2.5" step="0.05" style="width:70px"></div>
+  <div class="row" id="limrow" style="display:none"><span style="flex:1;white-space:nowrap" id="limlabel">Limits (m)</span><input id="limmin" type="number" min="0.5" max="2.5" step="0.01" style="width:56px"><span>–</span><input id="limmax" type="number" min="0.5" max="2.5" step="0.01" style="width:56px"><button id="limset" style="padding:1px 4px">Set</button></div>
+  <div class="legend" id="limnote" style="display:none;margin:-3px 0 6px 0"></div>
   <div class="row"><span style="flex:1" id="prevlabel">Time: now</span><button id="nowbtn" style="padding:1px 6px" data-i18n>Now</button></div>
   <div class="row"><input id="slider" type="range" min="-720" max="720" step="5" value="0"></div>
   <div class="row"><label><input id="lines" type="checkbox"> <span data-i18n>Constellations</span></label></div>

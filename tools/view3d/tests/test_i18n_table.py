@@ -97,6 +97,12 @@ SAMPLES = [
     "Navis stopped from the window", "Not started: Sinistra stopped from the window while it was being prepared",
     "Jog from this window is off: switch it on in the Robots panel",
     "Switched on", "Switched off", "Not confirmed", "bad switch", "Jog switched off",
+    # the baseline limits (2026-12-21): the jog, /limits, and the state machine refusing a value
+    "Sinistra is 1.36 m from Navis: further than its baseline limits (1.00-1.36 m, its board)",
+    "Sinistra is 0.98 m from Navis: closer than its baseline limits (1.00-1.36 m, its board): jog it the other way",
+    "Limits: 0.5 to 2.5 m, the smaller first", "The state machine does not answer", "The state machine's address cannot be read",
+    "Set", "Not set: the largest distance must be at least 20 mm more than the smallest.", "Not set: give two distances in mm.",
+    "Not set: the limits must be between 500 and 2500 mm.",
     "No jog: the addresses of the robots cannot be read", "No jog: no robot or no speed for it in the config",
     "Another jog is still on", "Emergency stop pressed", "Not connected",
     "Sinistra's robot control does not answer", "Sinistra's robot control did not answer the jog command",

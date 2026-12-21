@@ -4,7 +4,8 @@ Written after pyxis_panel/net.py (Setup, Link), which is not imported: that fold
 Every command goes through the list its Link was made with: anything that is not on it is refused before it is sent.
 The state program and the camera program have lists that only read, so they cannot make a robot move, whatever a
 bug or a page asks for. The command program (view_command.py) has one more list from 2026-12-20, JOG_COMMANDS: the
-X, Y, Z jog of the Robots panel, the only robot commands it sends itself (Track and Stop go through star_to_fibre.py).
+X, Y, Z jog of the Robots panel, the only robot commands it sends itself (Track and Stop go through star_to_fibre.py),
+and from 2026-12-21 LIMIT_COMMANDS: the baseline limits it sets in the state machine (they move nothing).
 """
 import json
 import os
@@ -19,7 +20,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # The state program (view_state.py) may only send these (plan 4.1). All of them only read.
 STATE_COMMANDS = re.compile(
     r"^(RC\.status|PS\.status|PS\.solve_result|PS\.sim_status"
-    r"|fsm_status (CM|ST)|range_status|power_status|motor_status"
+    r"|fsm_status (CM|ST)|range_status|power_status|motor_status|baseline_limits"
     r"|CM\.status|CM\.getDistance|CM\.getAlignmentError [-+0-9.eE]+, [-+0-9.eE]+, \{[^{}]*\}, \{[^{}]*\}"
     r"|TS\.getCoordinates|TS\.getTargetName|FS\.status"
     r"|FI\.status|FI\.get_target_position [12]|FI\.tiptilt_status|FI\.getparams"
@@ -55,6 +56,10 @@ class _JogCommands(object):
 
 
 JOG_COMMANDS = _JogCommands()
+
+# 2026-12-21: the command program sets the baseline limits of a deputy in the state machine (gui/fsm.py
+# set_baseline_limits): the distance from Navis it must stay within, its board. This moves nothing; it reads them back.
+LIMIT_COMMANDS = re.compile(r"^(baseline_limits|set_baseline_limits (Sinistra|Dextra) \d{3,4}(\.\d)? \d{3,4}(\.\d)?)$")
 
 
 class NotAllowed(Exception):

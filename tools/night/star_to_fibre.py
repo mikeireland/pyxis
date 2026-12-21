@@ -70,6 +70,11 @@ robot. The check for a wrong elevation direction leaves out what the tilt has ch
 lifted and set down again is levelled again before it turns. RC.status gives the levelling target from 21 December on
 (robot_driver must be built again on the robots); with an older one the configuration file is used.
 
+Baseline limits (2026-12-21, Shan: the robots stand on three small boards): the state machine keeps each deputy within
+a distance from Navis (baseline_limits, set in the 3-D view). The deputy put down outside them, the run waits at the
+LED step as if it were not in place yet, and says so; pushed outside later, the state machine stops its pupil alignment
+(it goes on tracking) and the run tries again by itself, which waits the same way until it is back on its board.
+
 While the star is held on the fibre, the search server measures which pixel of the deputy's star tracker belongs to it
 and notes it down. "run" reports it at the end. It is the default for the next nights only after "calibration --save".
 """
@@ -205,6 +210,7 @@ class Night(object):
         self.watch = {}             # name: leg limits while it tracks (see watch_legs)    # 2026-12-21: see level_one
         self.progress = {"steps": STEPS, "step": None, "wait": None, "done": False, "failed": None, "started": time.time(),
                          "deputy": self.deputy}
+        self._limits, self.trip_known = None, None      # 2026-12-21: see limits()
 
     # -------------------------------------------------------------- talking
     def say(self, text):
@@ -966,6 +972,45 @@ class Night(object):
             return "lifted", s
         return ("fault" if fault else "stopped"), s
 
+    def limits(self, max_age_s=5.0):
+        """2026-12-21: the deputy's baseline limits as the state machine has them: {"min_mm", "max_mm", "trip", ...}, or
+        None (a state machine from before 21 December, or no answer: then nothing is checked here). The first answer
+        notes the last stop the state machine reported (trip), so that only a later one counts (limit_tripped)."""
+        now = time.time()
+        if self._limits is not None and now - self._limits[0] < max_age_s:
+            return self._limits[1]
+        r = ask(self.setup["FSM"]["ip"], self.setup["FSM"]["port"], "baseline_limits", 4000)
+        try:
+            d = json.loads(r)[self.deputy]
+            d = d if isinstance(d, dict) and "min_mm" in d and "max_mm" in d else None
+        except (TypeError, ValueError, KeyError):
+            d = None
+        if d is not None and self.trip_known is None:
+            self.trip_known = (d.get("trip") or {}).get("t", 0)
+        self._limits = (now, d)
+        return d
+
+    def outside(self, mm):
+        """How the distance mm (or None) stands to the baseline limits: None (inside, or not known), else the text."""
+        lim = self.limits()
+        if lim is None or lim.get("from") == "default" or mm is None or lim["min_mm"] <= mm <= lim["max_mm"]:
+            return None             # not set (Shan has not given the boards yet): only the state machine's 0.5-2.5 m
+        return "%s 离 Navis %.2f m，超出基线限位 %.2f–%.2f m（它的板子），%s" % (
+            self.deputy, mm / 1000.0, lim["min_mm"] / 1000.0, lim["max_mm"] / 1000.0,
+            "太近了" if mm < lim["min_mm"] else "太远了")
+
+    def limit_tripped(self):
+        """2026-12-21: the state machine has stopped the deputy's pupil alignment since this run began, because the deputy
+        was outside its baseline limits: Interrupted (the run tries again, and waits at the LED step until it is back)."""
+        lim = self.limits(2.5)
+        trip = (lim or {}).get("trip")
+        if not trip or trip.get("what") != "pupil alignment" or trip.get("t") == self.trip_known:
+            return
+        self.trip_known = trip.get("t")
+        raise Interrupted("%s 离 Navis %.2f m，超出了基线限位 %.2f–%.2f m（它的板子）：状态机停了它的光瞳对准（它还在跟踪）。"
+                          "把它挪回板子上（限位以内），程序就接着做" % (self.deputy, trip["d_mm"] / 1000.0, trip["min_mm"] / 1000.0,
+                                                    trip["max_mm"] / 1000.0))
+
     def still_tracking(self, off):
         """2026-12-18: during the pupil alignment (2026-12-21: and the search, the fine lock and the fibre) both robots
         must go on tracking. Each alignment step sends the deputy
@@ -973,7 +1018,9 @@ class Night(object):
         would push a robot that somebody has just stopped, or that is being lifted. So the run ends, and the deputy's
         alignment is stopped (see stop_alignment_of_stopped_deputy). off: since when each robot has not been tracking
         (kept by the caller). A moment between two states (3 s) is let pass, as in place(). Lifted: Interrupted, the run
-        tries again by itself (2026-12-21); stopped by somebody, or another fault: the run ends."""
+        tries again by itself (2026-12-21); stopped by somebody, or another fault: the run ends. The deputy's alignment
+        stopped by its baseline limits: Interrupted too (2026-12-21)."""
+        self.limit_tripped()
         now = time.time()
         for name in self.robots:
             st, s = self.robot_state(name)
@@ -1093,6 +1140,7 @@ class Night(object):
         t0 = time.time()
         limit = 60.0 * self.args.place_wait
         leds, off, told, t_said, t_note, mm = Leds(t0), {}, set(), t0, 0.0, None
+        told_far, lim = None, self.limits()
         self.say("等人把 %s 摆到 Navis 的粗测量相机能看到它两颗灯的地方（三维视图里虚线框那里），灯朝着 Navis，放稳。"
                  "两台一直在跟踪；摆好了程序自己接着做。最多等 %.0f 分钟" % (self.deputy, self.args.place_wait))
         while True:
@@ -1136,7 +1184,11 @@ class Night(object):
                 leds = Leds()           # Navis's turn moves the camera: look again
                 self.note(wait="place", robot=None)
                 continue
-            if not lifted and all(v == "tracking" for v in states.values()) and leds.steady(now, LEDS_STEADY_S):
+            far = self.outside(mm) if leds.steady(now, LEDS_STEADY_S) else None   # 2026-12-21: off its board
+            if far and far != told_far and not lifted:
+                told_far = far
+                self.say("！" + far + "。等人把它挪回限位以内（三维视图里两条红弧之间），程序不推它")
+            if not far and not lifted and all(v == "tracking" for v in states.values()) and leds.steady(now, LEDS_STEADY_S):
                 self.say("Navis 的粗测量相机看到 %s 的两颗灯了，放稳了（距离 %s）。摆放这一步好了" % (
                     self.deputy, "%.2f m" % (mm / 1000.0) if mm else "?"))
                 self.note(wait=None, place=None)
@@ -1147,10 +1199,14 @@ class Night(object):
                     "since": t0, "limit_min": self.args.place_wait, "leds_seen": leds.seen(now),
                     "still": leds.steady(now, LEDS_STEADY_S), "d_mm": mm if leds.seen(now) else None,
                     "lifted": [n for n in self.robots if states[n] == "lifted"],
-                    "not_tracking": [n for n in self.robots if states[n] != "tracking"]})
+                    "not_tracking": [n for n in self.robots if states[n] != "tracking"],
+                    "limits_mm": [lim["min_mm"], lim["max_mm"]] if lim and lim.get("from") != "default" else None,
+                    "outside": bool(far)})
             if now - t_said > 20.0:
                 t_said = now
-                if leds.seen(now):
+                if leds.seen(now) and far:
+                    where = far + "：等人把它挪回限位以内"
+                elif leds.seen(now):
                     where = "看到两颗灯了（距离 %s），%s" % ("%.2f m" % (mm / 1000.0) if mm else "?",
                                                     "等它站稳" if not leds.steady(now, LEDS_STEADY_S) else "等跟踪")
                 else:
@@ -1158,12 +1214,16 @@ class Night(object):
                 self.say("还在等 %s 摆好（已经 %.0f 分钟）：%s；%s" % (self.deputy, (now - t0) / 60.0, where, "，".join(
                     "%s %s" % (n, {"tracking": "跟踪", "turning": "在转向星", "lifted": "等放好后重新跟踪",
                                    "silent": "不回话", "stopped": "停了", "fault": "停了"}[states[n]]) for n in self.robots)))
+            if now - t0 > limit and far:
+                raise StepFailed("等了 %.0f 分钟，%s。两台还在跟踪。把它挪回限位以内（或在三维视图里改限位），再运行同一条命令" % (
+                    self.args.place_wait, far))
             if now - t0 > limit:
                 raise StepFailed("等了 %.0f 分钟，Navis 的粗测量相机还是没有稳定地看到 %s 的两颗灯。两台还在跟踪。把它摆到虚线框那里、"
                                  "灯朝着 Navis，再运行同一条命令（--place-wait 可以等得更久）" % (self.args.place_wait, self.deputy))
             time.sleep(0.3)
 
     def align_do(self):
+        self.limits(0.0)        # 2026-12-21: a stop by the baseline limits from before this run does not count
         self.metrology_camera()
         self.ask("CM", "enableLEDs 1")
         if self.process("CM", self.deputy) != "STOP":

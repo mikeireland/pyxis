@@ -20,6 +20,7 @@ import zmq
 import json
 import inspect
 import time
+import os # 2026-12-21: the baseline limits are kept in a file beside the config
 from subprocess import call
 
 print("Running with Python:", sys.executable)
@@ -31,10 +32,8 @@ from classes import battery as battery_mod # Local fix 2026-12-08: deputy batter
 from classes import motor_current as motor_mod # Local fix 2026-12-08: motor-rail current monitoring
 
 #Load config file
-if len(sys.argv) > 1:
-    config = pytomlpp.load(sys.argv[1])
-else:
-    config = pytomlpp.load("port_setup.toml")
+CONFIG_PATH = sys.argv[1] if len(sys.argv) > 1 else "port_setup.toml" # 2026-12-21: also where baseline_limits.json goes
+config = pytomlpp.load(CONFIG_PATH)
 
 #The overall config, that include the FSM_port
 pyxis_config = config["Pyxis"]
@@ -187,6 +186,11 @@ class FSM:
         self.cm_with_tracking = {"Dextra": False, "Sinistra": False}
         self.cm_held = {"Dextra": False, "Sinistra": False}
         self.range_proc = {"Dextra": None, "Sinistra": None} # Local fix 2026-12-09: see goto_range
+        # 2026-12-21 (Shan): the distance each deputy may be from Navis, see set_baseline_limits
+        self.baseline = self._baseline_load()
+        self.baseline_seen = {"Dextra": None, "Sinistra": None}   # last distance measured here: (mm, time)
+        self.baseline_out = {"Dextra": None, "Sinistra": None}    # since when the alignment has measured it outside
+        self.baseline_trip = {"Dextra": None, "Sinistra": None}   # the last time a limit stopped something
         # Local fix 2026-12-08: deputy battery monitoring, one BatteryMonitor per robot with a
         # DeputyAux server (created in _add_client). See _process_battery.
         self.battery = {}
@@ -717,6 +721,22 @@ class FSM:
                 setattr(self, state_attr, CoarseMetState.AQUIRING)
                 return True
 
+            # 2026-12-21: no step, and after BASELINE_OUT_S no alignment, outside the baseline limits (_baseline_align)
+            deputy = deputyMet_name[:-len("CoarseMet")]
+            d_now = None
+            try:
+                if "d_mm" in result:
+                    d_now = float(result["d_mm"])
+                else:   # a metrology server built before 2026-12-09 does not send it with the alignment error
+                    r = json.loads(self.clients[deputyMet_name].socket.send_command("CM.getDistance"))
+                    d_now = float(r["d_mm"]) if isinstance(r, dict) and r.get("valid") else None
+            except Exception:
+                d_now = None
+            if self._baseline_align(deputy, d_now):
+                if getattr(self, state_attr) != CoarseMetState.STOP:
+                    setattr(self, state_attr, CoarseMetState.AQUIRING)
+                return True
+
             if abs(v_offset) < 5 and abs(h_offset) < 5:
                 print(f"Alignment is within 5mm in {deputyMet_name}. Coarse Metrlogy state is TRACKING now.")
                 setattr(self, state_attr, CoarseMetState.TRACKING)
@@ -815,6 +835,8 @@ class FSM:
         self.cm_led.pop(f"{deputy_name}CoarseMet", None)
         if deputy_name in self.cm_with_tracking: # 2026-12-18, see _cm_deputy_stopped
             self.cm_with_tracking[deputy_name] = self.cm_held[deputy_name] = False
+        if deputy_name in self.baseline_out: # 2026-12-21, see _baseline_align
+            self.baseline_out[deputy_name] = None
         if deputy_name == "Dextra":
             self.dextra_coarse_met_state = CoarseMetState.RESET
         elif deputy_name == "Sinistra":
@@ -883,6 +905,12 @@ class FSM:
             return "Not started: give the distance in mm, e.g. goto_range Sinistra 1300"
         if not (self.RANGE_MIN_MM <= target <= self.RANGE_MAX_MM):
             return f"Not started: the distance must be between {self.RANGE_MIN_MM:.0f} and {self.RANGE_MAX_MM:.0f} mm."
+        b = self.baseline.get(deputy_name)
+        if b and not (b["min_mm"] <= target <= b["max_mm"]):     # 2026-12-21, see set_baseline_limits
+            blocked = (f"Not started: {target:.0f} mm is outside the baseline limits of {deputy_name} ({b['min_mm']:.0f}-"
+                       f"{b['max_mm']:.0f} mm, its board). Change them in the 3-D view if the board is elsewhere.")
+            self._log_event(self.status_logs["Event"], "error", "Start-Refused", blocked)
+            return blocked
         blocked = self._battery_blocks(deputy_name) or self._motor_blocks(deputy_name)
         if not blocked and getattr(self, deputy_name.lower() + "_coarse_met_state") != CoarseMetState.STOP:
             blocked = f"Not started: the pupil alignment of {deputy_name} is running. Stop Align first."
@@ -976,6 +1004,13 @@ class FSM:
             self._log_event(self.status_logs["Event"], "info", "Range", f"{deputy}: distance is updating again, moving on")
 
         p["d"] = d
+        self.baseline_seen[deputy] = (d, now)
+        out = self._baseline_outside(deputy, d)          # 2026-12-21: outside the limits it may only come back
+        if out > 0 and out > p.setdefault("out_best", out) + self.BASELINE_WORSE_MM:
+            return self._range_end(deputy, "FAILED", self._baseline_tripped(deputy, d, "move to a distance") +
+                                   ", and it was moving further out")
+        if out > 0:
+            p["out_best"] = min(p["out_best"], out)
         err = d - p["target"]                            # > 0: too far, go towards Navis
         if p["d_start"] is None:
             p["d_start"], p["err_start"] = d, abs(err)
@@ -1003,6 +1038,147 @@ class FSM:
             p["move_t"], p["move_d"] = now, d
         p["message"] = f"moving, {err:+.0f} mm to go"
         self._range_send(deputy, v * p["sign"], now)
+
+    # ------------------------------------------------------------------------------------------
+    # 2026-12-21 (Shan): baseline limits. The robots stand on three small boards, not on the ground; moved a little too
+    # far, a deputy goes over the edge of its board. So each deputy has a distance from Navis it must stay within,
+    # min_mm to max_mm: the coarse metrology distance (CM.getDistance d_mm, camera on Navis to the deputy's LEDs), the
+    # same number as goto_range and the 3-D view's "Baseline (m)" use.
+    #
+    #   baseline_limits                              JSON: the limits of both deputies, the last distance measured here,
+    #                                                and the last time a limit stopped something
+    #   set_baseline_limits <Dextra|Sinistra> <min_mm> <max_mm>     answers None, or why not
+    #
+    # What a limit does here (whatever started the motion: the GUI, star_to_fibre.py, the 3-D view):
+    #   - goto_range refuses a target outside the limits; a move that is outside them anyway (the deputy was put there)
+    #     may only bring it back: if it goes BASELINE_WORSE_MM further out, it is stopped;
+    #   - the pupil alignment sends no step while the distance it measures is outside the limits, and is stopped (the
+    #     deputy goes on tracking, as with Stop Align) once it has been outside for BASELINE_OUT_S. A reading or two
+    #     outside (a light taken for an LED, 21 Dec) only hold it for those steps.
+    # The 3-D view's X/Y/Z jog keeps to the same limits itself (tools/view3d/view_command.py), reading them from here.
+    # Moving a robot with the GUI's own buttons is not limited: the person pressing them sees where it is.
+    # Kept in baseline_limits.json beside the config file (set from the 3-D view, or with the command above); without
+    # that file: baseline_min_mm / baseline_max_mm in the deputy's CoarseMet entry of the config. Not set anywhere ("from":
+    # "default"): RANGE_MIN_MM to RANGE_MAX_MM, i.e. nothing more is held back than before. The size of the boards is
+    # not known, and a guessed narrow default could stop a night's run (decided 21 Dec, see CHANGES 7y).
+    BASELINE_DEFAULT_MM = (500.0, 2500.0)   # = RANGE_MIN_MM, RANGE_MAX_MM
+    BASELINE_SPAN_MM = 20.0                 # min and max at least this far apart
+    BASELINE_OUT_S = 3.0                    # the alignment stops after this long outside (fresh readings; as CM_LED_STALE_S)
+    BASELINE_WORSE_MM = 10.0                # a goto_range that starts outside may not go further out than this
+
+    def _baseline_path(self):
+        return os.path.join(os.path.dirname(os.path.abspath(CONFIG_PATH)), "baseline_limits.json")
+
+    def _baseline_load(self):
+        out = {}
+        try:
+            with open(self._baseline_path(), encoding="utf-8") as f:
+                saved = json.load(f)
+        except (OSError, ValueError):
+            saved = {}
+        for deputy in ("Dextra", "Sinistra"):
+            entry = config["Navis"].get(deputy + "CoarseMet", {}) if "Navis" in config else {}
+            lo, hi, source = self.BASELINE_DEFAULT_MM[0], self.BASELINE_DEFAULT_MM[1], "default"
+            if "baseline_min_mm" in entry and "baseline_max_mm" in entry:
+                lo, hi, source = entry["baseline_min_mm"], entry["baseline_max_mm"], "config"
+            s = saved.get(deputy) if isinstance(saved, dict) else None
+            if isinstance(s, dict) and "min_mm" in s and "max_mm" in s:
+                lo, hi, source = s["min_mm"], s["max_mm"], "saved"
+            if self._baseline_bad(lo, hi):
+                print(f"Baseline limits of {deputy} from the {source} are not usable ({lo}, {hi}): using the defaults.")
+                lo, hi, source = self.BASELINE_DEFAULT_MM[0], self.BASELINE_DEFAULT_MM[1], "default"
+            out[deputy] = {"min_mm": float(lo), "max_mm": float(hi), "from": source,
+                           "set_at": s.get("set_at") if source == "saved" else None}
+        return out
+
+    def _baseline_bad(self, lo, hi):
+        """None if lo, hi are usable limits, else why not."""
+        try:
+            lo, hi = float(lo), float(hi)
+        except (TypeError, ValueError):
+            return "give two distances in mm"
+        if not (self.RANGE_MIN_MM <= lo and hi <= self.RANGE_MAX_MM):
+            return f"the limits must be between {self.RANGE_MIN_MM:.0f} and {self.RANGE_MAX_MM:.0f} mm"
+        if hi - lo < self.BASELINE_SPAN_MM:
+            return f"the largest distance must be at least {self.BASELINE_SPAN_MM:.0f} mm more than the smallest"
+        return None
+
+    def _baseline_outside(self, deputy, d):
+        """How far (mm) the distance d is outside the limits of this deputy: 0 inside."""
+        b = self.baseline[deputy]
+        return max(0.0, b["min_mm"] - d, d - b["max_mm"])
+
+    def _baseline_tripped(self, deputy, d, what):
+        b = self.baseline[deputy]
+        side = "closer than" if d < b["min_mm"] else "further than"
+        self.baseline_trip[deputy] = {"t": time.time(), "what": what, "d_mm": round(d, 1), "min_mm": b["min_mm"], "max_mm": b["max_mm"]}
+        return f"{deputy} is {d:.0f} mm from Navis, {side} its baseline limits ({b['min_mm']:.0f}-{b['max_mm']:.0f} mm)"
+
+    def set_baseline_limits(self, deputy_name=None, min_mm=None, max_mm=None):
+        """set_baseline_limits <Dextra|Sinistra> <min_mm> <max_mm>: the distance from Navis (coarse metrology, mm) this
+        deputy must stay within: its board. Kept for the next start. Answers None, or why not."""
+        if deputy_name not in self.baseline:
+            return "Not set: choose Dextra or Sinistra, e.g. set_baseline_limits Sinistra 950 1450"
+        why = self._baseline_bad(min_mm, max_mm)
+        if why:
+            return f"Not set: {why}."
+        lo, hi = round(float(min_mm), 1), round(float(max_mm), 1)
+        new = dict(self.baseline)
+        new[deputy_name] = {"min_mm": lo, "max_mm": hi, "from": "saved", "set_at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+        path = self._baseline_path()
+        try:
+            with open(path + ".tmp", "w", encoding="utf-8") as f:
+                json.dump({k: {"min_mm": v["min_mm"], "max_mm": v["max_mm"], "set_at": v.get("set_at")} for k, v in new.items()
+                           if v["from"] == "saved"}, f, indent=1)
+            os.replace(path + ".tmp", path)
+        except OSError as e:
+            return f"Not set: could not write {path} ({e})."
+        self.baseline = new
+        self._log_event(self.status_logs["Event"], "info", "Baseline-Limits", f"{deputy_name}: {lo:.0f} to {hi:.0f} mm from Navis")
+        return None
+
+    def baseline_limits(self):
+        """JSON: for each deputy, the distance from Navis it must stay within (min_mm, max_mm, where they come from),
+        the last distance measured by this state machine (d_mm, d_age_s; None if none) and the last time a limit stopped
+        something (trip: what, when, the distance then)."""
+        out, now = {}, time.time()
+        for deputy, b in self.baseline.items():
+            seen = self.baseline_seen.get(deputy)
+            trip = self.baseline_trip.get(deputy)
+            out[deputy] = dict(b, d_mm=None if seen is None else round(seen[0], 1),
+                               d_age_s=None if seen is None else round(now - seen[1], 1),
+                               trip=None if trip is None else dict(trip, age_s=round(now - trip["t"], 1)))
+        return json.dumps(out)
+
+    def _baseline_align(self, deputy, d):
+        """The pupil alignment of this deputy has a new distance d (mm, or None): True = send no step on this pass."""
+        if d is None or d <= 0:
+            return False
+        now = time.time()
+        self.baseline_seen[deputy] = (d, now)
+        if self._baseline_outside(deputy, d) <= 0:
+            if self.baseline_out[deputy] is not None:
+                self.baseline_out[deputy] = None
+                self._log_event(self.status_logs["Event"], "info", "Baseline-Limits",
+                                f"{deputy}: back inside its baseline limits ({d:.0f} mm); the pupil alignment goes on.")
+            return False
+        self._halt_deputy(deputy + "CoarseMet")
+        if self.baseline_out[deputy] is None:
+            self.baseline_out[deputy] = now
+            self._log_event(self.status_logs["Event"], "error", "Baseline-Limits",
+                            f"{deputy}: {d:.0f} mm from Navis, outside its baseline limits: no alignment step.")
+            return True
+        if now - self.baseline_out[deputy] < self.BASELINE_OUT_S:
+            return True
+        why = self._baseline_tripped(deputy, d, "pupil alignment")
+        setattr(self, deputy.lower() + "_coarse_met_state", CoarseMetState.STOP)
+        self.cm_led.pop(deputy + "CoarseMet", None)
+        self.cm_with_tracking[deputy] = self.cm_held[deputy] = False
+        self.baseline_out[deputy] = None
+        self._log_event(self.status_logs["Event"], "error", "Baseline-Limits",
+                        f"{why}: pupil alignment stopped (the robot goes on tracking). Move it back onto its board "
+                        "(inside the limits), then Start Align.")
+        return True
 
     def start_STprocess(self, robot):
         """Start the ST&PO process on the specified robot. Can be used to exit a STOP state."""

@@ -146,7 +146,14 @@ export class Picker {
     let t = T('Move ' + dep + ' into its box (the dashed square) so that Navis\'s camera sees both its LEDs, then let go. ' +
               'Tracking goes on; the run goes on by itself.',
               '请把 ' + dep + ' 挪到虚线框里，让 Navis 的相机看到它的两颗灯，然后放手。跟踪不会停，程序会自己接着做。');
-    if (pl.leds_seen) t += T(' Both LEDs seen' + (pl.d_mm ? ' (' + (pl.d_mm / 1000).toFixed(2) + ' m)' : '') + ': hold still.',
+    // 2026-12-21: off its board (the baseline limits, the two red arcs): the run waits until it is moved back
+    if (pl.leds_seen && pl.outside && pl.limits_mm && pl.d_mm) {
+      const lo = (pl.limits_mm[0] / 1000).toFixed(2), hi = (pl.limits_mm[1] / 1000).toFixed(2), d = (pl.d_mm / 1000).toFixed(2);
+      t += T(' Both LEDs seen, but ' + dep + ' is ' + d + ' m from Navis, outside its limits ' + lo + '–' + hi + ' m (its board, the two red arcs): ' +
+             'move it back between them. The run does not push it.',
+             '两颗灯都看到了，但 ' + dep + ' 离 Navis ' + d + ' 米，超出限位 ' + lo + '–' + hi + ' 米（它的板子，地上两条红弧）：' +
+             '把它挪回两条红弧之间。程序不推它。');
+    } else if (pl.leds_seen) t += T(' Both LEDs seen' + (pl.d_mm ? ' (' + (pl.d_mm / 1000).toFixed(2) + ' m)' : '') + ': hold still.',
                              '两颗灯都看到了' + (pl.d_mm ? '（' + (pl.d_mm / 1000).toFixed(2) + ' 米）' : '') + '：别动。');
     const lifted = pl.lifted || [];
     if (lifted.length) t += T(' ' + lifted.join(' and ') + ' stopped tracking when it was lifted: it tracks again by itself once it stands ' +

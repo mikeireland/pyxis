@@ -142,3 +142,6 @@ servers/robot_controller/src/*.d
 
 # measured on the sky, belongs to one telescope (servers/fi_search/calibration.py)
 servers/fi_search/calibration.json*
+
+# 2026-12-21: the baseline limits set from the Robot View (gui/fsm.py set_baseline_limits)
+gui/baseline_limits.json

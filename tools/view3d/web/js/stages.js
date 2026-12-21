@@ -80,6 +80,7 @@ export class Stages {
     this._triggers(f, now);
     const t = previewT ?? f.t;
     this._ideal(f, t, previewT !== null);
+    this._limits(f, t);
     this._marks(f, t);
     this._track(f, now);
     this._align(f, now);
@@ -132,6 +133,49 @@ export class Stages {
             : T('in ' + tag, tag.replace(' min', ' 分钟后'));
           const lb = label(text, 'label small'); lb.position.copy(q); this.add(lb);
         }
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------- the baseline limits (2026-12-21)
+  // Two red arcs on the ground around Navis, at the smallest and the largest distance the state machine lets the deputy
+  // be (its board), across where the deputy stands (else its place): it must stay between them. Bright when it is
+  // outside them. None while the limits have not been set (the state machine's "from": "default").
+  _limits(f, t) {
+    const B = f.baseline;
+    if (!B) return;
+    for (const n of Object.keys(B)) {
+      const b = B[n], r = f.robots[n];
+      if (b.from === 'default') continue;      // not set yet: nothing is limited but 0.5-2.5 m, and no arcs that look like a board
+      let e = r && r.east_m, nn = r && r.north_m;
+      if ((e === null || e === undefined) && f.target) {
+        const p = idealPlaces(altaz(f.target.ra_deg, f.target.dec_deg, t)[1], f.baseline_m, [n])[n];
+        e = p.east_m; nn = p.north_m;
+      }
+      if (e === null || e === undefined) continue;
+      const bearing = Math.atan2(e, nn), out = !!b.outside;
+      const color = out ? 0xff3b3b : 0xff6b6b;
+      let farLabel = null;
+      for (const mm of [b.min_mm, b.max_mm]) {
+        const rad = mm / 1000 + 0.055, pts = [];
+        for (let k = -30; k <= 30; k += 2) {
+          const a = bearing + k * Math.PI / 180;
+          pts.push(new THREE.Vector3(...w3(rad * Math.sin(a), rad * Math.cos(a), 0.006)));
+        }
+        const l = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), lineMat(color, !out, out ? 1 : 0.85));
+        if (!out) l.computeLineDistances();
+        l.material.depthTest = false;          // seen over the robot that stands on it
+        l.renderOrder = 5;
+        this.add(l);
+        farLabel = pts[pts.length - 1];
+      }
+      if (this.s.view !== 'side' && farLabel) {
+        const text = n + T(' limits ', ' 限位 ') + (b.min_mm / 1000).toFixed(2) + '–' + (b.max_mm / 1000).toFixed(2) + T(' m', ' 米') +
+          (out ? T(': OUTSIDE', '：超出了') : '');
+        const lb = label(text, 'label small');
+        lb.position.copy(farLabel);
+        if (out) lb.element.style.color = '#ff6b6b';
+        this.add(lb);
       }
     }
   }
