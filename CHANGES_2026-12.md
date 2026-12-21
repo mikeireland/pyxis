@@ -795,7 +795,7 @@ and moving it must not end the run. What stood in the way, and what changed:
   - lifted or tipped, its robot controller stops tracking by itself (accelerometer readings that cannot be true, 7m). Once its
     LEDs have stood still for 10 s, the run solves a star image (refusing more than `--max-turn`), levels it, turns it to the
     star again and goes on. Lifted earlier, while it still turns to the star (the LEDs cannot tell then), the same once its
-    roll and pitch have stood still (within 1°) for 10 s; at most 5 times;
+    roll and pitch have stood still (within 1°) for 10 s; at most 10 times (5 until 21 December);
   - stopped by somebody (Stop, `stop_STprocess`, `RC.stop`: no fault), it is left standing and the run ends, saying so: whoever
     stopped it wanted it to stop. Another fault ends the run too.
 - Lost LEDs counted as "aligned": without both LEDs the server answers angles 0, 0 and -1, -1 mm, which is within 5 mm. Now ignored.
@@ -1002,6 +1002,45 @@ Also in 7s, from the first use on the laptop (21 December):
   `view_cams.py` slowed it down to one picture in 30 s. It has `slow_s = 1.5` of its own now (`[cams.Navis_ST]`), and
   no camera is asked again sooner than its last reply took (busy at most half the time). `tests/test_cams_slow.py`
   (new, 10 checks): 0.6 s replies: a picture every 2.0 s, not slowed; 1.2 s: every 2.7 s, not slowed; 2 s: slowed.
+
+## 7t. star_to_fibre.py: interrupted after the deputy is in place, the run tries again by itself (21 December)
+
+Asked by Shan. Until now a robot lifted or bumped while it turned to the star was turned to it again at most 5 times,
+and an interruption later on (the pupil alignment, the spiral search, the fine lock, the fibre) ended the run: the same
+command, or Track in the Robot View, had to be given again by hand.
+
+**`tools/night/star_to_fibre.py`**:
+- `LIFTS_MAX` 5 -> 10: lifted while it turns to the star (also each new turn after a lift while the deputy is put in
+  place), at most 10 times.
+- From the pupil alignment on, these no longer end the run (new exception `Interrupted`): a robot lifted or tipped
+  (accelerometer fault), the alignment not converging in 5 minutes, the search failing (the star lost, the deputy not
+  tracking, the plate solver silent too long) or not starting, all rings searched without the star (clouds?), the fine
+  lock not locked in 90 s or not switched on, the fibre scan with no light or failing, and any of these four steps not
+  right just after it was done. The search, the fine lock and the fibre scan now also watch both robots every second
+  (`still_tracking`, as the alignment did): a lift is noticed within 3 s, a Stop too.
+- Then (`Night.recover`): a robot that somebody stopped (not tracking, no fault, for 3 s) or one with another fault still
+  ends the run at once, as before. Otherwise: the deputy's pupil alignment is stopped (also when Navis was lifted: its
+  camera measures the LEDs), the search and the fine lock too when the step was the search or later; a lifted robot is
+  waited for until it stands still for 10 s (at most `--place-wait`); 5 s later the steps are done again from `--from`.
+  Each step looks first at how things are now, so what is still right is skipped and what the interruption undid is
+  done again. Nothing aligns the deputy before both robots track again and its LEDs stand still (`place`).
+- At most `--recover` times (default 10; 0: as before) and for at most 60 minutes from the first interruption; then the
+  run ends as before, saying so. Steps that need people (the legs at their end, a target too low, more than
+  `--max-turn` to turn, the state machine or the search server silent, no LEDs within `--place-wait`) still end it.
+- `--progress`: `wait: "recover"` with `recover: {n, max, step, why}`.
+
+**Robot View (`tools/view3d/web/js/pick.js`)**: the bar at the bottom says "被打断了：…。程序自动重来（第 n 次，最多 10 次）。
+别碰机器人。" while it does.
+
+Tested offline only (simulated robots), on Linux: `sim/test_chain.py recover` (new, 24 checks, all pass): Sinistra lifted
+while the fine lock holds the star (the run stops the alignment within 5 s, no alignment step moves it while it does not
+track, it tracks again, and the run goes on to the fibre by itself, 83 % of the light in); the star hidden from the FI camera for 100 s
+(a cloud) while the fine lock starts (the run tries again and goes on to the fibre); Navis lifted during the pupil
+alignment (Sinistra's alignment stopped, both track again, aligned again, on to the search); with `--recover 1` a second
+interruption ends the run; Sinistra stopped by somebody during the search ends the run at once, no try again, it is left
+standing.
+
+To use it: `git pull` on the control PC (the Robot View starts `star_to_fibre.py` from there). Nothing on the robots.
 
 ## 8. Still open / not verified
 

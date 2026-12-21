@@ -124,6 +124,13 @@ export class Picker {
       return T(r + ' stopped tracking when it was lifted or tipped. Set it down: once it has stood still for 10 s, it turns to the star again by itself.',
                r + ' 被抬起或倾斜，自己停了跟踪。把它放下：站稳 10 秒后，会自己重新转向星。');
     }
+    if (p.wait === 'recover') {
+      // 2026-12-21: interrupted from the pupil alignment on; star_to_fibre.py tries again by itself (--recover)
+      const r = p.recover || {};
+      const n = r.n ? ' (' + r.n + ' / ' + r.max + ')' : '', zn = r.n ? '（第 ' + r.n + ' 次，最多 ' + r.max + ' 次）' : '';
+      return T('Interrupted: the run tries again by itself' + n + '. Hands off the robots.',
+               '被打断了' + (r.why ? '：' + r.why : '') + '。程序自动重来' + zn + '。别碰机器人。');
+    }
     if (p.wait === 'retrack') {
       const r = p.robot || dep;
       return T(r + ' is set down: it levels and turns to the star again. Hands off it.', r + ' 放好了：正在重新调平、转向星。手离开它。');
