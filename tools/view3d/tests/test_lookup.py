@@ -5,7 +5,8 @@ stood in for by a file (PYXIS_VIEW_FAKE_SIMBAD), and "no internet" by a server n
     python tests/test_lookup.py           (about 2 minutes; needs node and Chrome)
 
 1. lookup.py by itself: found, found in the local list too, not found, no internet (2 s, not 30), looked up before and
-   found again with no internet, astroquery's tables (degrees; "01 37 42.8" of older versions; no V magnitude)
+   found again with no internet; servers that answer 404 or hang (each 8 s, all 25 s, below the page's wait), the one
+   that answered asked first next time; astroquery's tables (degrees; "01 37 42.8" of older versions; no V magnitude)
 2. coords.js (node): the ways RA and Dec can be typed, and what is not taken for coordinates
 3. the page on a simulated Pyxis, with the command program: a name looked up and tracked from its card (the robots turn
    to it and the target server gets its name), a name of the local list under another name, a name SIMBAD does not
@@ -95,9 +96,15 @@ def part_lookup():
         if r.get("why") == "no_astroquery":
             ok(False, "astroquery is not installed here")
         else:
-            ok(not r["ok"] and r["why"] == "offline" and dt < 4.0, "unreachable servers: '%s' after %.1f s (%s)" % (r["why"], dt, r["detail"][:80]))
+            ok(not r["ok"] and r["why"] in ("offline", "servers") and dt < lookup.CONNECT_S + 0.5 + lookup.TOTAL_S + 1.0,
+               "unreachable servers: '%s' after %.1f s (%s)" % (r["why"], dt, r["detail"][:80]))
+            t0 = time.time()
+            reach = L3._reachable(["simbad.no-such-host.invalid", "simbad2.no-such-host.invalid"])
+            ok(reach is False and time.time() - t0 < lookup.CONNECT_S + 1.0,
+               "the quick look: servers that cannot be reached, %s after %.1f s" % (reach, time.time() - t0))
     finally:
         os.environ.update(proxies)
+    part_slow_servers(cfg)
     os.environ.pop("PYXIS_VIEW_LOOKUPS")
 
     # astroquery's tables
@@ -111,6 +118,63 @@ def part_lookup():
     t = Table({"main_id": ["NAME Pyxis X"], "ra": [10.0], "dec": [-50.0]})
     t["V"] = MaskedColumn([0.0], mask=[True])
     ok(lookup.from_table(t)[3] is None, "no V magnitude: None")
+
+
+def part_slow_servers(cfg):
+    """2026-12-21 on the desktop: the main server answered 404, both mirrors hung, and a lookup took 83-91 s while the
+    page waits 45 s. Now each server gets PER_SERVER_S and all TOTAL_S. astroquery's Simbad is stood in for here."""
+    import re
+    import astroquery.simbad as aqs
+    from astropy.table import Table
+    sys.path.insert(0, os.path.join(fakes.VIEW, "..", "..", "gui", "classes"))
+    import simbad_mirror
+    main, south, harvard = simbad_mirror.SERVERS[0], "simbad.idia.ac.za", "simbad.harvard.edu"
+    how = {}
+    asked = []
+
+    class FakeSimbad:
+        def __init__(self, timeout=None, simbad_server=None, **k):
+            self.server = simbad_server
+
+        def add_votable_fields(self, *a):
+            pass
+
+        def query_object(self, name):
+            asked.append(self.server)
+            h = how.get(self.server, "hang")
+            if h == "404":
+                raise RuntimeError("404 Client Error: Not Found for url: https://%s/simbad/sim-tap/sync" % self.server)
+            if h == "hang":
+                time.sleep(300)
+            return Table({"main_id": ["* alf Ret"], "ra": [63.6061], "dec": [-62.4738], "V": [3.33]})
+    keep = aqs.Simbad
+    aqs.Simbad = FakeSimbad
+    os.environ.pop("PYXIS_VIEW_FAKE_SIMBAD", None)
+    try:
+        lookup.Lookup._good = None
+        L = lookup.Lookup(cfg, load_stars(), fake=False)
+        L._reachable = lambda servers: True
+        how.update({main: "404", south: "hang", harvard: "hang"})
+        t0 = time.time()
+        r = L.find("Slow Star 1")
+        dt = time.time() - t0
+        ok(not r["ok"] and r["why"] == "servers" and dt <= lookup.TOTAL_S + 1.0,
+           "main server 404, both mirrors hang: '%s' after %.1f s (at most %.0f): %s" % (r["why"], dt, lookup.TOTAL_S, r["detail"][:160]))
+        ok("404" in r["detail"] and "no answer in 8 s" in r["detail"], "and the reasons, server by server")
+        wait = float(re.search(r"LOOKUP_WAIT_S = (\d+)", open(os.path.join(fakes.VIEW, "web", "js", "main.js"), encoding="utf-8").read()).group(1))
+        ok(lookup.CONNECT_S + 0.5 + lookup.TOTAL_S + 5.0 < wait, "the page waits %.0f s, more than the %.1f s a lookup can take" % (wait, lookup.CONNECT_S + 0.5 + lookup.TOTAL_S))
+        how.update({main: "404", south: "hang", harvard: "ok"})
+        del asked[:]
+        t0 = time.time()
+        r = L.find("alf Ret")
+        ok(r["ok"] and r["server"] == harvard and abs(r["star"]["ra"] - 63.6061) < 0.01,
+           "404, hang, then the third answers: found after %.1f s from %s" % (time.time() - t0, r.get("server")))
+        del asked[:]
+        r = L.find("Slow Star 2")
+        ok(asked and asked[0] == harvard, "the server that answered is asked first next time (%s)" % ", ".join(asked))
+    finally:
+        aqs.Simbad = keep
+        lookup.Lookup._good = None
 
 
 # ------------------------------------------------------------------ 2. coords.js

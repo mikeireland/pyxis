@@ -222,6 +222,7 @@ $('nowbtn').onclick = () => { $('slider').value = 0; previewMin = 0; prevLabel()
 // (coords.js). Such a star gets the same card, checks and Track button as one of the list.
 const search = $('search'), sug = $('suggest');
 let sugList = [], sugSel = 0, sugNote = '', lookedUp = [], lookupId = 0, lookingFor = null;
+const LOOKUP_WAIT_S = 45;       // lookup.py gives up after CONNECT_S + TOTAL_S (about 27 s); no answer by this: the state program is gone
 function names(s) { return [s.name].concat(s.also || []); }
 const escH = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 const normQ = q => q.trim().replace(/\s+/g, ' ').toLowerCase();
@@ -254,7 +255,7 @@ search.oninput = () => {
   sugNote = q && !found.length && !typed ? escH(T('Not in the local list. Enter: look it up in SIMBAD. Or type RA and Dec, e.g. 06:45:08.9 -16:42:58',
                                                     '本地星表里没有。按回车联网查 SIMBAD；也可以直接输入 RA 和 Dec，例如 06:45:08.9 -16:42:58')) : '';
   if (lookingFor !== null && normQ(lookingFor) !== q) lookingFor = null;     // typed on: that answer is not waited for
-  if (lookingFor !== null) sugNote = escH(T('Looking up “' + lookingFor + '” in SIMBAD…', '正在联网查 “' + lookingFor + '”（SIMBAD）…'));
+  if (lookingFor !== null) sugNote = escH(T('Looking up “' + lookingFor + '” in SIMBAD… (at most 30 s)', '正在联网查 “' + lookingFor + '”（SIMBAD）…（最多 30 秒）'));
   showSug();
 };
 function choose(it) {
@@ -264,8 +265,8 @@ function choose(it) {
     const id = ++lookupId;
     link.send({ type: 'lookup', id, name: it.lookup });
     search.oninput();
-    // SIMBAD's three servers take at most about 35 s; no answer by then (the state program gone): say so
-    setTimeout(() => { if (id === lookupId && lookingFor !== null) onLookup({ id, ok: false, why: 'no_answer', name: it.lookup }); }, 45000);
+    // lookup.py answers within about 27 s, whatever SIMBAD does; no answer by LOOKUP_WAIT_S (the state program gone): say so
+    setTimeout(() => { if (id === lookupId && lookingFor !== null) onLookup({ id, ok: false, why: 'no_answer', name: it.lookup }); }, LOOKUP_WAIT_S * 1000);
     return;
   }
   picker.open(it.star);
@@ -283,6 +284,7 @@ function onLookup(m) {
   const q = '“' + (m.name || '') + '”';
   const why = {
     offline: T('SIMBAD cannot be reached from this PC (no internet on this network?).', '这台电脑连不上 SIMBAD（这个网络可能没有外网）。'),
+    servers: T('None of SIMBAD\'s three servers answered this time (reasons below). Try again later.', 'SIMBAD 的三台服务器这次都没给出结果（原因见下面），过一会儿再试。'),
     not_found: T('SIMBAD does not know ' + q + '. Check the spelling.', 'SIMBAD 里没有 ' + q + '，检查一下拼写。'),
     no_astroquery: T('astroquery is not installed (pip install -r requirements.txt).', '没装 astroquery（pip install -r requirements.txt）。'),
     failed: T('SIMBAD answered, but not with coordinates.', 'SIMBAD 回了话，但没有坐标。'),

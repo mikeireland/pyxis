@@ -6,9 +6,10 @@ never sends anything to the robots. In turn:
 
 1. the stars looked up before (lookups.json beside the config, kept between starts; not in git): found again without the internet,
    so a star looked up in the afternoon can be chosen at night on a network that has none;
-2. SIMBAD, through gui/classes/simbad_mirror.py (the GUI's Target tab and star_to_fibre.py use it too): its three
-   servers in turn, the one that answered last time first. Before that, a quick look (at most CONNECT_S) whether any of
-   them can be reached at all, so that a network without the internet says so in 2 s instead of 30 s.
+2. SIMBAD, the three servers of gui/classes/simbad_mirror.py (the GUI's Target tab and star_to_fibre.py use it too) in
+   turn, the one that answered last time first, each for at most PER_SERVER_S and all together TOTAL_S (2026-12-21:
+   simbad_mirror.run itself has no limit that holds). Before that, a quick look (at most CONNECT_S) whether any of
+   them can be reached at all, so that a network without the internet says so in 2 s.
 
 What SIMBAD gives (ICRS, J2000, degrees, as the local list) is compared with the local list: a star of the list within
 MATCH_ARCSEC is given back as that star (its name, magnitude and other names), with the name typed and the one SIMBAD
@@ -16,7 +17,8 @@ knows it by among its other names.
 
 The answer: {"ok": True, "star": {...}, "from": "simbad"|"saved"|"local", "server": ...} or {"ok": False, "why": ...,
 "detail": ...}, why one of: "empty" (no name), "not_found" (SIMBAD answered: no such object), "offline" (no SIMBAD server
-could be reached), "failed" (they answered, but not with coordinates), "no_astroquery". The page makes the words.
+could be reached), "servers" (they could be reached, but none gave an answer in time: an error such as 404, or none;
+"detail" says which), "failed" (they answered, but not with coordinates), "no_astroquery". The page makes the words.
 
 With the dry run and the tests (--fake), PYXIS_VIEW_FAKE_SIMBAD names a JSON file {name: {"ra", "dec", "main_id",
 "mag"}} used instead of SIMBAD, or is "offline": no network is touched then.
@@ -34,6 +36,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CONNECT_S = 2.0          # the quick look whether any SIMBAD server can be reached
 MATCH_ARCSEC = 30.0      # this close to a star of the local list: it is that star
 MAX_NAME = 60            # view_command.py keeps 60 characters of a name
+PER_SERVER_S = 8.0       # one SIMBAD server: an answer within this, or the next one is asked
+TOTAL_S = 25.0           # all of them together; with CONNECT_S well below the page's 45 s (main.js LOOKUP_WAIT_S)
 
 
 def norm(name):
@@ -86,6 +90,7 @@ def from_table(table):
 
 
 class Lookup:
+    _good = None             # the SIMBAD server that answered last time: asked first next time
     def __init__(self, cfg, stars, fake=False):
         self.cfg = cfg
         self.stars = stars
@@ -155,7 +160,7 @@ class Lookup:
         (HTTPS_PROXY set) this says nothing: True."""
         if any(os.environ.get(k) for k in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy")):
             return True
-        ok = threading.Event()
+        ok, done = threading.Event(), threading.Semaphore(0)
 
         def one(host):
             try:
@@ -163,9 +168,16 @@ class Lookup:
                 ok.set()
             except OSError:
                 pass
+            done.release()
         for h in servers:
             threading.Thread(target=one, args=(h,), daemon=True).start()
-        return ok.wait(CONNECT_S + 0.5)
+        end = time.monotonic() + CONNECT_S + 0.5
+        for _ in servers:            # True at the first that connects; False once all have failed, or at the end
+            if not done.acquire(timeout=max(0.0, end - time.monotonic())):
+                break
+            if ok.is_set():
+                return True
+        return ok.is_set()
 
     def _simbad(self, name):
         """(ra, dec, main_id, mag, server); raises LookupFailed."""
@@ -195,10 +207,7 @@ class Lookup:
                 simbad.add_votable_fields("V")
             except Exception:
                 simbad.add_votable_fields("flux(V)")
-        try:
-            table, server = simbad_mirror.run(lambda simbad: simbad.query_object(name), configure=fields)
-        except RuntimeError as e:
-            raise LookupFailed("offline", str(e))
+        table, server = self._ask_servers(simbad_mirror.SERVERS, lambda simbad: simbad.query_object(name), fields)
         if table is None or len(table) == 0:
             raise LookupFailed("not_found", server)
         try:
@@ -206,6 +215,49 @@ class Lookup:
         except (KeyError, ValueError, TypeError, IndexError) as e:
             raise LookupFailed("failed", "%s; columns: %s" % (e, ", ".join(table.colnames)))
         return ra, dec, main_id or name, mag, server
+
+    def _ask_servers(self, servers, call, configure):
+        """(table, server): simbad_mirror.run's servers in turn, the one that answered last time first, but each given
+        at most PER_SERVER_S and all of them TOTAL_S (2026-12-21, on the desktop: the main server answered 404 and both
+        mirrors hung; simbad_mirror.run took 83-91 s, as astroquery's timeout does not hold for these queries). A
+        server that raises (a 404 too) is left at once for the next. A query given up goes on in its thread, unused."""
+        from astroquery.simbad import Simbad
+        good = Lookup._good
+        order = ([good] if good in servers else []) + [s for s in servers if s != good]
+        deadline = time.monotonic() + TOTAL_S
+        errors = []
+        for server in order:
+            left = deadline - time.monotonic()
+            if left < 1.0:
+                errors.append("%s: not tried (%.0f s used up)" % (server, TOTAL_S))
+                continue
+            budget = min(PER_SERVER_S, left)
+            box = {}
+
+            def work(server=server, box=box):
+                try:
+                    simbad = Simbad(timeout=int(PER_SERVER_S), simbad_server=server)
+                    try:
+                        configure(simbad)
+                    except Exception:
+                        pass
+                    box["table"] = call(simbad)
+                except Exception as e:      # a 404, a refused connection, a reply that is not a table
+                    box["error"] = e
+            t0 = time.monotonic()
+            th = threading.Thread(target=work, daemon=True, name="simbad " + server)
+            th.start()
+            th.join(budget)
+            if th.is_alive():
+                errors.append("%s: no answer in %.0f s" % (server, budget))
+                continue
+            if "error" in box:
+                text = (str(box["error"]).splitlines() or [type(box["error"]).__name__])[0][:120]
+                errors.append("%s: %s (%.1f s)" % (server, text, time.monotonic() - t0))
+                continue
+            Lookup._good = server
+            return box.get("table"), server
+        raise LookupFailed("servers", "; ".join(errors))
 
     def _repo(self):
         repo = self.cfg.get("pyxis_repo") or os.path.join(HERE, "..", "..")

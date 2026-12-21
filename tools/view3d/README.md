@@ -35,7 +35,9 @@ The star name box looks in the local list first (`web/data/stars.json`, 3344 sta
 - a star found is kept on this PC (`lookups.json` beside the config, not in git) and is found again as typed, also on
   a network with no internet ("looked up before" in the list). So stars for the night can be looked up beforehand;
 - no internet: the window says so within about 2 s (the servers are tried for a connection first) and offers to type
-  RA and Dec. Not found, or astroquery missing: it says that;
+  RA and Dec. Each server gets at most 8 s and all three 25 s; a server that answers with an error (the main one gave
+  404 on 9 and 21 December) is left at once for the next, and the one that answered is asked first next time. None
+  answering, not found, or astroquery missing: it says which, with each server's reason;
 - RA and Dec can be typed into the same box, J2000: `101.2872 -16.7161` (degrees), `06:45:08.9 -16:42:58`,
   `06 45 08.9 -16 42 58`, `6h45m08.9s -16d42m58s` (RA in hours). The first line of the list shows them as read; the
   card shows them both ways, in yellow, so that hours taken for degrees are seen before Track.
