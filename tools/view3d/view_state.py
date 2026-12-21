@@ -22,6 +22,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import checks   # noqa: E402
 import links    # noqa: E402
+from lookup import Lookup             # noqa: E402
 from model import Model, load_stars   # noqa: E402
 from raw import Recorder               # noqa: E402
 from store import Store                # noqa: E402
@@ -72,6 +73,7 @@ class App:
             mode = "test" if args.fake else "live"
         self.stars = load_stars()
         self.model = Model(self.cfg, self.store, mode, self.stars)
+        self.lookup = Lookup(self.cfg, self.stars, fake=bool(args.fake))   # 2026-12-21: names not in the local list
         self.frame = None
         self.text = "null"
         self.clients = set()
@@ -136,6 +138,9 @@ class App:
                     m = json.loads(msg.data)
                 except ValueError:
                     continue
+                if m.get("type") == "lookup":       # SIMBAD can take seconds: the frames go on meanwhile
+                    asyncio.ensure_future(self.lookup_reply(ws, m))
+                    continue
                 reply = self.handle(m)
                 if reply is not None:
                     await ws.send_str(json.dumps(clean(reply), ensure_ascii=False))
@@ -170,6 +175,23 @@ class App:
         if kind == "check":
             return dict(self.check(m), type="card", id=m.get("id"))
         return None
+
+    async def lookup_reply(self, ws, m):
+        """A star name that the page's list does not have: lookups.json, else SIMBAD (lookup.py). Only reads."""
+        try:
+            out = await asyncio.get_running_loop().run_in_executor(None, self.lookup.find, m.get("name"))
+        except Exception as e:      # never let a lookup take the state program down
+            out = {"ok": False, "why": "failed", "detail": repr(e)[:300]}
+        out.update(type="lookup", id=m.get("id"), name=m.get("name"))
+        try:
+            await ws.send_str(json.dumps(clean(out), ensure_ascii=False))
+        except Exception:
+            pass
+
+    async def api_lookups(self, request):
+        """The stars looked up before, for the page's name list."""
+        return web.Response(text=json.dumps(clean(self.lookup.known()), ensure_ascii=False), content_type="application/json",
+                            headers={"Cache-Control": "no-store"})
 
     def check(self, m):
         f = self.frame or self.model.frame(self.now())
@@ -217,6 +239,7 @@ def make_app(app):
     a.router.add_get("/ws", app.ws_handler)
     a.router.add_get("/api/frame", app.api_frame)
     a.router.add_get("/api/check", app.api_check)
+    a.router.add_get("/api/lookups", app.api_lookups)
     a.router.add_static("/js/", os.path.join(HERE, "web", "js"))
     a.router.add_static("/vendor/", os.path.join(HERE, "web", "vendor"))
     a.router.add_static("/data/", os.path.join(HERE, "web", "data"))

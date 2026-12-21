@@ -2,6 +2,7 @@ __pycache__/
 recordings/
 logs/
 saved.json
+lookups.json
 hand.json
 *.tmp
 tests/out/

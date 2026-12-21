@@ -24,6 +24,24 @@ Desktop icons: shortcuts to these two commands, "Start in" this folder.
   made by `tools/make_night.py` from that night's logs, which are not in git; `test_i18n_table.py` needs node.
 - `web/vendor/three` is three.js 0.187.0 (MIT).
 
+## A star that is not in the local list (21 December 2026)
+
+The star name box looks in the local list first (`web/data/stars.json`, 3344 stars). When a name is not there:
+- the last line of the list offers to look it up in SIMBAD (Enter or a click; nothing is asked while typing). The state
+  program asks it (`lookup.py`) through `gui/classes/simbad_mirror.py`, as the GUI's Target tab and `star_to_fibre.py`
+  do: its three servers in turn. A star found opens the same card, checks and Track button as one of the list; the card
+  says where it came from and shows its RA and Dec. A star SIMBAD finds within 30″ of a star of the list is that star;
+- a star found is kept on this PC (`lookups.json` beside the config, not in git) and is found again as typed, also on
+  a network with no internet ("looked up before" in the list). So stars for the night can be looked up beforehand;
+- no internet: the window says so within about 2 s (the servers are tried for a connection first) and offers to type
+  RA and Dec. Not found, or astroquery missing: it says that;
+- RA and Dec can be typed into the same box, J2000: `101.2872 -16.7161` (degrees), `06:45:08.9 -16:42:58`,
+  `06 45 08.9 -16 42 58`, `6h45m08.9s -16d42m58s` (RA in hours). The first line of the list shows them as read; the
+  card shows them both ways, in yellow, so that hours taken for degrees are seen before Track.
+
+The dry run (`--fake`) looks names up in SIMBAD too but keeps them in memory only. Tests: `tests/test_lookup.py`
+(SIMBAD stood in for by `PYXIS_VIEW_FAKE_SIMBAD`, a JSON file or `offline`).
+
 ## Track this star into the fibre (18 December 2026)
 
 The card's button starts `tools/night/star_to_fibre.py run --go` for the chosen star: the whole chain, from turning the

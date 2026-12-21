@@ -10,6 +10,7 @@ import { Picker } from './pick.js';
 import { Motion } from './motion.js';
 import { altaz, fmtTime, fmtMin, minutesLeft, site } from './astro.js';
 import { T, tr, lang, setLang, onLang } from './i18n.js';
+import { parseCoords, hms, dms } from './coords.js';
 
 const $ = id => document.getElementById(id);
 const S = new Scene($('view'));
@@ -29,6 +30,7 @@ class Link {
     this.ws.onmessage = e => {
       const m = JSON.parse(e.data);
       if (m.type === 'card') picker.onCard(m);
+      else if (m.type === 'lookup') onLookup(m);
       else if (m.type === 'baseline') { if (!m.ok) alert(tr(m.message)); }
       else if (m.robots) { frame = m; gotAt = performance.now(); onFrame(); }
     };
@@ -214,24 +216,90 @@ $('slider').oninput = e => {
 };
 $('nowbtn').onclick = () => { $('slider').value = 0; previewMin = 0; prevLabel(); lastSkyT = 0; };
 
+// 2026-12-21 (Shan: the local list first, the internet as the fallback): a name the local list does not have is looked
+// up in SIMBAD by the state program (lookup.py), only when asked for (the last line of the list, or Enter on it). Stars
+// looked up before are kept on this PC and found again as typed, without the internet. RA and Dec can be typed too
+// (coords.js). Such a star gets the same card, checks and Track button as one of the list.
 const search = $('search'), sug = $('suggest');
-let sugList = [], sugSel = 0;
+let sugList = [], sugSel = 0, sugNote = '', lookedUp = [], lookupId = 0, lookingFor = null;
 function names(s) { return [s.name].concat(s.also || []); }
-search.oninput = () => {
-  const q = search.value.trim().toLowerCase();
-  const pool = frame && frame.mode === 'test' && frame.test_star ? [frame.test_star].concat(stars) : stars;  // dry run
-  sugList = q ? pool.filter(s => names(s).some(n => n.toLowerCase().startsWith(q))).slice(0, 8) : [];
-  sugSel = 0;
-  sug.innerHTML = sugList.length ? sugList.map((s, i) => '<div class="' + (i === sugSel ? 'sel' : '') + '" data-i="' + i + '">' + s.name + ' <span class="legend">' + s.mag + '</span></div>').join('')
-    : (q ? '<div class="legend">' + T('Not in the local list. Ask Claude to look it up in SIMBAD.', '本地星表里没有。让 Claude 去 SIMBAD 查。') + '</div>' : '');
+const escH = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const normQ = q => q.trim().replace(/\s+/g, ' ').toLowerCase();
+function loadLookedUp() { fetch('/api/lookups').then(r => r.json()).then(d => { if (Array.isArray(d)) lookedUp = d; }).catch(() => {}); }
+loadLookedUp();
+function sugLine(it, i) {
+  const cls = i === sugSel ? 'sel' : '';
+  if (it.lookup !== undefined) return '<div class="' + cls + '" data-i="' + i + '">' + T('Look up “', '联网查 “') + escH(it.lookup) +
+    T('” in SIMBAD (internet)', '”（SIMBAD）') + '</div>';
+  const s = it.star;
+  if (s.typed) return '<div class="' + cls + '" data-i="' + i + '">RA ' + hms(s.ra) + ', Dec ' + dms(s.dec) + ' <span class="legend">' +
+    T('typed in', '手输坐标') + '</span></div>';
+  return '<div class="' + cls + '" data-i="' + i + '">' + escH(s.name) + ' <span class="legend">' + (s.mag ?? '') +
+    (s.looked_up ? T(' · looked up before', ' · 以前联网查过') : '') + '</span></div>';
+}
+function showSug() {
+  sug.innerHTML = sugList.map(sugLine).join('') + (sugNote ? '<div class="legend" style="white-space:normal">' + sugNote + '</div>' : '');
   $('controls').classList.toggle('suggesting', !!sug.innerHTML);
+}
+search.oninput = () => {
+  const q = normQ(search.value);
+  const pool = (frame && frame.mode === 'test' && frame.test_star ? [frame.test_star].concat(stars) : stars).concat(lookedUp);  // dry run
+  const hip = q.match(/^hip ?(\d+)$/);
+  const found = !q ? [] : pool.filter(s => names(s).some(n => n.toLowerCase().startsWith(q)) || (hip && s.hip === +hip[1])).slice(0, 8);
+  const typed = parseCoords(search.value);
+  sugList = found.map(star => ({ star }));
+  if (typed) sugList.unshift({ star: Object.assign({ mag: null, also: [], typed: true }, typed) });
+  else if (q.length >= 2) sugList.push({ lookup: search.value.trim().replace(/\s+/g, ' ') });
+  sugSel = 0;
+  sugNote = q && !found.length && !typed ? escH(T('Not in the local list. Enter: look it up in SIMBAD. Or type RA and Dec, e.g. 06:45:08.9 -16:42:58',
+                                                    '本地星表里没有。按回车联网查 SIMBAD；也可以直接输入 RA 和 Dec，例如 06:45:08.9 -16:42:58')) : '';
+  if (lookingFor !== null && normQ(lookingFor) !== q) lookingFor = null;     // typed on: that answer is not waited for
+  if (lookingFor !== null) sugNote = escH(T('Looking up “' + lookingFor + '” in SIMBAD…', '正在联网查 “' + lookingFor + '”（SIMBAD）…'));
+  showSug();
 };
+function choose(it) {
+  if (!it) return;
+  if (it.lookup !== undefined) {
+    lookingFor = it.lookup;
+    const id = ++lookupId;
+    link.send({ type: 'lookup', id, name: it.lookup });
+    search.oninput();
+    // SIMBAD's three servers take at most about 35 s; no answer by then (the state program gone): say so
+    setTimeout(() => { if (id === lookupId && lookingFor !== null) onLookup({ id, ok: false, why: 'no_answer', name: it.lookup }); }, 45000);
+    return;
+  }
+  picker.open(it.star);
+  sugList = []; sugNote = ''; showSug();
+}
+function onLookup(m) {
+  if (m.id !== lookupId || lookingFor === null) return;          // an old question, or typed on since
+  lookingFor = null;
+  if (m.ok && m.star) {
+    if (!m.star.looked_up || !m.star.looked_up.local) lookedUp = lookedUp.filter(s => s.name !== m.star.name).concat([m.star]);
+    picker.open(m.star);
+    sugList = []; sugNote = ''; showSug();
+    return;
+  }
+  const q = '“' + (m.name || '') + '”';
+  const why = {
+    offline: T('SIMBAD cannot be reached from this PC (no internet on this network?).', '这台电脑连不上 SIMBAD（这个网络可能没有外网）。'),
+    not_found: T('SIMBAD does not know ' + q + '. Check the spelling.', 'SIMBAD 里没有 ' + q + '，检查一下拼写。'),
+    no_astroquery: T('astroquery is not installed (pip install -r requirements.txt).', '没装 astroquery（pip install -r requirements.txt）。'),
+    failed: T('SIMBAD answered, but not with coordinates.', 'SIMBAD 回了话，但没有坐标。'),
+    no_answer: T('No answer from the state program.', '状态程序没有回答。'),
+  }[m.why] || T('The lookup failed.', '查询失败。');
+  sugList = []; sugSel = 0;
+  sugNote = '<span style="color:var(--warn)">' + escH(why) + '</span> ' + escH(T('You can type RA and Dec instead, e.g. 06:45:08.9 -16:42:58 or 101.287 -16.716.',
+    '可以改成直接输入 RA 和 Dec，例如 06:45:08.9 -16:42:58 或 101.287 -16.716。')) + (m.detail ? '<br><span title="' + escH(m.detail) + '">' +
+    escH(m.detail.slice(0, 120)) + '</span>' : '');
+  showSug();
+}
 search.onkeydown = e => {
-  if (e.key === 'ArrowDown') { sugSel = Math.min(sugList.length - 1, sugSel + 1); search.oninput(); e.preventDefault(); }
-  if (e.key === 'ArrowUp') { sugSel = Math.max(0, sugSel - 1); search.oninput(); e.preventDefault(); }
-  if (e.key === 'Enter' && sugList[sugSel]) { picker.open(sugList[sugSel]); sug.innerHTML = ''; $('controls').classList.remove('suggesting'); }
+  if (e.key === 'ArrowDown') { sugSel = Math.min(sugList.length - 1, sugSel + 1); showSug(); e.preventDefault(); }
+  if (e.key === 'ArrowUp') { sugSel = Math.max(0, sugSel - 1); showSug(); e.preventDefault(); }
+  if (e.key === 'Enter') choose(sugList[sugSel]);
 };
-sug.onclick = e => { const i = e.target.closest('[data-i]'); if (i) { picker.open(sugList[+i.dataset.i]); sug.innerHTML = ''; $('controls').classList.remove('suggesting'); } };
+sug.onclick = e => { const i = e.target.closest('[data-i]'); if (i) choose(sugList[+i.dataset.i]); };
 
 // ------------------------------------------------------------------ pointing at stars
 const canvas = S.renderer.domElement;
