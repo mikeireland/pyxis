@@ -205,7 +205,7 @@
     # 2026-12-08); Dextra read 1.76 A at rest before its wheel driver burned. Re-check after the repair.
     motor_current_normal = 850
     motor_current_high = 1150   # GUI and state machine warn; state machine refuses to start processes
-    motor_current_over = 1500   # state machine stops this robot (RC.stop)
+    motor_current_over = 2500   # state machine stops this robot (RC.stop). 2.5 A for 7 motors (was 1.5 A)
     n_state_machines = 0
 
     [Dextra.StarTracker]
@@ -277,7 +277,7 @@
     battery_offset = 0.37   # multimeter 13.12 V vs aux board 12.75 V, 2026-12-08
     motor_current_normal = 850  # mA, measured 2026-12-08 (0.85 A at rest, 0.89 A while moving)
     motor_current_high = 1150
-    motor_current_over = 1500
+    motor_current_over = 2500   # state machine stops this robot (RC.stop). 2.5 A for 7 motors (was 1.5 A)
     n_state_machines = 0
     
     [Sinistra.StarTracker]

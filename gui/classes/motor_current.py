@@ -34,7 +34,7 @@ UNKNOWN = "UNKNOWN"
 FULL_SCALE_MA = 4090.0   # INA219 reading saturates at 4095 mA on these boards
 OFF_MA = 100.0
 DEFAULTS = {             # used if port_setup.toml gives nothing; normal = measured 2026-12-08 at rest
-    "normal": 850.0, "high": 1150.0, "over": 1500.0,
+    "normal": 850.0, "high": 1150.0, "over": 2500.0,
 }
 
 

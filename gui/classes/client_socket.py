@@ -38,10 +38,13 @@ class ClientSocket:
             if not os.path.exists(logdir):
                 os.makedirs(logdir)
         self.logdir = logdir
+        self.tcpstring = "tcp://"+IP+":"+Port
         try:
-            self.context = zmq.Context()
+            # One context shared by every ClientSocket in the process. A context of its own per
+            # socket costs ~10 file handles (I/O and reaper threads, kqueue, mailboxes), so the
+            # ~25 sockets of the GUI ran into macOS's default limit of 256 open files.
+            self.context = zmq.Context.instance()
             self.client = self.context.socket(zmq.REQ)
-            self.tcpstring = "tcp://"+IP+":"+Port 
             self.client.connect(self.tcpstring)
             self.client.RCVTIMEO = self.TIMEOUT
             self.connected=True
