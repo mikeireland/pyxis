@@ -7,7 +7,7 @@ never sends anything to the robots. In turn:
 1. the stars looked up before (lookups.json beside the config, kept between starts; not in git): found again without the internet,
    so a star looked up in the afternoon can be chosen at night on a network that has none;
 2. SIMBAD, the three servers of gui/classes/simbad_mirror.py (the GUI's Target tab and star_to_fibre.py use it too) in
-   turn, the one that answered last time first, each for at most PER_SERVER_S and all together TOTAL_S (2026-12-21:
+   turn, the one that answered last time first (2026-12-21: kept on disk; else the South African one first), each for at most PER_SERVER_S and all together TOTAL_S (2026-12-21:
    simbad_mirror.run itself has no limit that holds). Before that, a quick look (at most CONNECT_S) whether any of
    them can be reached at all, so that a network without the internet says so in 2 s.
 
@@ -90,7 +90,6 @@ def from_table(table):
 
 
 class Lookup:
-    _good = None             # the SIMBAD server that answered last time: asked first next time
     def __init__(self, cfg, stars, fake=False):
         self.cfg = cfg
         self.stars = stars
@@ -207,7 +206,8 @@ class Lookup:
                 simbad.add_votable_fields("V")
             except Exception:
                 simbad.add_votable_fields("flux(V)")
-        table, server = self._ask_servers(simbad_mirror.SERVERS, lambda simbad: simbad.query_object(name), fields)
+        table, server = self._ask_servers(simbad_mirror.order(), lambda simbad: simbad.query_object(name), fields,
+                                          simbad_mirror.remember)
         if table is None or len(table) == 0:
             raise LookupFailed("not_found", server)
         try:
@@ -216,14 +216,14 @@ class Lookup:
             raise LookupFailed("failed", "%s; columns: %s" % (e, ", ".join(table.colnames)))
         return ra, dec, main_id or name, mag, server
 
-    def _ask_servers(self, servers, call, configure):
-        """(table, server): simbad_mirror.run's servers in turn, the one that answered last time first, but each given
+    def _ask_servers(self, servers, call, configure, remember):
+        """(table, server): simbad_mirror.run's servers in turn (2026-12-21: in simbad_mirror.order(): the one that
+        answered last time first, kept on disk by remember(server), else the South African mirror first), but each given
         at most PER_SERVER_S and all of them TOTAL_S (2026-12-21, on the desktop: the main server answered 404 and both
         mirrors hung; simbad_mirror.run took 83-91 s, as astroquery's timeout does not hold for these queries). A
         server that raises (a 404 too) is left at once for the next. A query given up goes on in its thread, unused."""
         from astroquery.simbad import Simbad
-        good = Lookup._good
-        order = ([good] if good in servers else []) + [s for s in servers if s != good]
+        order = list(servers)
         deadline = time.monotonic() + TOTAL_S
         errors = []
         for server in order:
@@ -255,7 +255,7 @@ class Lookup:
                 text = (str(box["error"]).splitlines() or [type(box["error"]).__name__])[0][:120]
                 errors.append("%s: %s (%.1f s)" % (server, text, time.monotonic() - t0))
                 continue
-            Lookup._good = server
+            remember(server)
             return box.get("table"), server
         raise LookupFailed("servers", "; ".join(errors))
 

@@ -128,7 +128,12 @@ def part_slow_servers(cfg):
     from astropy.table import Table
     sys.path.insert(0, os.path.join(fakes.VIEW, "..", "..", "gui", "classes"))
     import simbad_mirror
-    main, south, harvard = simbad_mirror.SERVERS[0], "simbad.idia.ac.za", "simbad.harvard.edu"
+    main, south, harvard = "simbad.cds.unistra.fr", "simbad.idia.ac.za", "simbad.harvard.edu"
+    # 2026-12-21: the server that answered last is kept on disk; here in a file of the test's own
+    good_file = os.path.join(tempfile.mkdtemp(prefix="pyxis_simbad_"), "simbad_server.txt")
+    os.environ["PYXIS_SIMBAD_GOOD_FILE"] = good_file
+    simbad_mirror.forget()
+    ok(simbad_mirror.order()[0] == south, "nothing remembered: the South African mirror first (%s)" % ", ".join(simbad_mirror.order()))
     how = {}
     asked = []
 
@@ -151,7 +156,6 @@ def part_slow_servers(cfg):
     aqs.Simbad = FakeSimbad
     os.environ.pop("PYXIS_VIEW_FAKE_SIMBAD", None)
     try:
-        lookup.Lookup._good = None
         L = lookup.Lookup(cfg, load_stars(), fake=False)
         L._reachable = lambda servers: True
         how.update({main: "404", south: "hang", harvard: "hang"})
@@ -172,9 +176,14 @@ def part_slow_servers(cfg):
         del asked[:]
         r = L.find("Slow Star 2")
         ok(asked and asked[0] == harvard, "the server that answered is asked first next time (%s)" % ", ".join(asked))
+        simbad_mirror.forget()      # as after a restart
+        ok(open(good_file, encoding="utf-8").read().strip() == harvard and simbad_mirror.order()[0] == harvard,
+           "and after a restart too: kept in %s" % good_file)
     finally:
         aqs.Simbad = keep
-        lookup.Lookup._good = None
+        os.remove(good_file) if os.path.exists(good_file) else None
+        simbad_mirror.forget()
+        os.environ.pop("PYXIS_SIMBAD_GOOD_FILE", None)
 
 
 # ------------------------------------------------------------------ 2. coords.js
