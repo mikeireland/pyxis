@@ -321,7 +321,8 @@ def far():
     try:
         ra, dec = w.star
         w.sc.light = 0.0
-        code, text = tool(w, "run", "--target", "%.5f,%.5f" % (ra, dec), "--go")
+        # --recover 0: no light at all is an interruption since 8c31ecc (clouds pass), which would try again 10 times
+        code, text = tool(w, "run", "--target", "%.5f,%.5f" % (ra, dec), "--go", "--recover", "0")
         check("8 圈" in text and "找到了" in text, "found with the larger spiral")
         check(code == 1 and "都看不到光" in text and w.fi.target[2] == [633.0, 632.0] and w.sc.params["width"] == 100, "no light: says so, target and science camera put back")
         w.sc.light = 350.0
