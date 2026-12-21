@@ -1100,7 +1100,12 @@ control PC plus what the same run has changed, and says so; a target changed by 
 them) and level in ROBOT_TRACK as robotThread.cpp does; the tilt moves the telescope's altitude if a test says so.
 
 Tested offline only (simulated robots), on Linux: `sim/test_chain.py level` (new). On 8d467eb the first part stops
-Sinistra with "发 RC.set_el_dir 1", as on the night; with this change it tracks. RESULTS_PLACEHOLDER
+Sinistra with "发 RC.set_el_dir 1", as on the night; with this change it tracks. The other parts of `level`: the whole
+run on a slope of 2.4 and 2.7 deg (Navis with an older robot_driver) levels both before the star images, no leg
+higher than it was (+0.13 mm at most); legs too short (4.4 deg): the tilt becomes the target and it tracks; set down
+elsewhere: back to the configured target, the legs lowered by one lowering at most; legs at 0: not levelled, said why
+(older robot_driver: stopped). All other parts of `test_chain.py`, `test_limits.py` and the Robot View's tests
+(page, cards, lookup, switches, layout, jog, motion panel, limits, i18n, links, command) pass on the same code.
 
 To use it: `git pull` on the control PC. On the robots, robot_driver built again (for the levelling targets in
 `RC.status`); without that it works with the configuration files.
