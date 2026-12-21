@@ -1,8 +1,9 @@
 # Robot View: a 3-D status view of the robots
 
 A window that shows where the robots are, what they point at, the search and fibre plots and the cameras, in English
-or 中文 (button at the top right). It reads the robots; "Track this star into the fibre" stays switched off
-(`allow_tracking` in `view3d_config.toml`) until it is released for use on the real robots.
+or 中文 (button at the top right). It reads the robots; "Track this star into the fibre" and the X/Y/Z jog can be used only
+once they are switched on in the window (Robots panel, **Safety switches**, below), and they are off again every time
+the view is opened.
 
 Install (Windows, Python 3.11 or later, made and tested with 3.13.7; Chrome or Edge):
 
@@ -64,7 +65,10 @@ press Enter in its console when the bar asks for the deputy.
 
 ## The Robots panel: Stop and the X, Y, Z jog (20 December 2026)
 
-A panel on the left, above the camera strip, always there while the command program runs (not in a replay).
+A panel on the left, always there while the command program runs (not in a replay). It goes just under the panel at
+the top left, down to the camera strip, or past it to the bottom of the window when it needs the room (the camera strip
+then moves to its right); in a lower window it scrolls, Stop all at its top. Drag it by its title line anywhere in the
+window (kept in that browser); a double click on the title line puts it back (2026-12-21).
 
 **Stop**, at any time, with or without a run from this window, nothing to confirm:
 - *Stop all robots* ends a run started from this window and runs `star_to_fibre.py stop`: both robots stop
@@ -86,7 +90,7 @@ and goes on tracking, as with the GUI's buttons; standing (`ROBOT_TRANSLATE`), w
 - The command program gives up by itself: no keep-alive from the page for 1 s, a press held for 20 s (press again),
   Sinistra's state changing (somebody's Stop, lifted), the emergency stop, Track or Stop pressed, the command program
   closing (`start_view.py` and `dry_run.py` ask it to let go before they end it).
-- Greyed out, with the reason under it: `allow_jog = false`, the panel not running, an emergency stop, a Track or Stop
+- Greyed out, with the reason under it: the jog switch off, the panel not running, an emergency stop, a Track or Stop
   from this window on its way, Sinistra not answering or its motor board link not ok, levelling or turning to its star,
   in `ROBOT_TRACK` outside the closed loop, its control loop idle, pupil alignment or a move to a distance moving it,
   Z at the top (40 mm, as the GUI) going up. Never Navis, no turn or tilt, no keys.
@@ -97,8 +101,20 @@ and goes on tracking, as with the GUI's buttons; standing (`ROBOT_TRANSLATE`), w
   network while a button is held leaves Sinistra moving at the last speed (as with the GUI). The emergency stop is
   the way out then.
 
-Switched off on the real robots until Shan switches it on: `allow_jog = false` in `view3d_config.toml`; the dry run
-and the tests (`--fake`) always have it. Settings in `[jog]`: `robots`, `speeds_mm_s`, `default_mm_s`, `z_max_mm_s`,
+**Safety switches** (2026-12-21: in the window, no more editing the config). Two buttons in the Robots panel:
+"Track: OFF/ON" beside its title (the card's Track button) and "Jog: OFF/ON" beside "Move Sinistra" (the X/Y/Z jog):
+- Off every time the view is opened (the command program starts them from `allow_tracking` and `allow_jog` in
+  `view3d_config.toml`, which stay `false`; the dry run and the tests, `--fake`, start them on).
+- Switching one on opens a dialog that says what it lets the robots do and asks to check that nobody and nothing is in
+  the way and that the emergency stop is at hand; "Switch on" can be pressed only after 0.6 s, Cancel has the focus,
+  Esc or a click beside the dialog cancels. Off is one click, at once.
+- Jog off lets go of a jog going on (zero velocity). Tracking off refuses every new Track, and a Track being prepared
+  is not started; a run already going on goes on (Stop ends it). Stop needs no switch.
+- The command program holds them (memory only) and is the one that refuses; it sends them to the state program every
+  second, so that the card's checks say the same ("Tracking from this window is off: switch it on in the Robots
+  panel"). Every switch is written in `logs/view_command_<date>.log`.
+
+Settings in `[jog]`: `robots`, `speeds_mm_s`, `default_mm_s`, `z_max_mm_s`,
 `z_top_mm`, `hold_timeout_s`, `max_hold_s`.
 
 The command program (127.0.0.1 only, the page's token and origin):
@@ -108,7 +124,8 @@ The command program (127.0.0.1 only, the page's token and origin):
 | `POST /stop {"robot"?}` | Stop all, or one robot (`Navis` or the deputy) |
 | `POST /jog {"id", "robot", "axis", "dir", "speed"}` | the first request with an id starts a jog, the same id every 0.2 s keeps it going |
 | `POST /jog_stop {"id"?}` | let go (without id: any jog) |
-| `POST /status` | as before, plus `stop_robots` and `jog` (allowed or why not, speeds, the jog going on, how the last one ended) |
+| `POST /status` | as before, plus `stop_robots`, `jog` (allowed or why not, speeds, the jog going on, how the last one ended) and `switches` |
+| `POST /switch {"name", "on", "confirmed"?}` | a safety switch, `tracking` or `jog`; on needs `"confirmed": true` (the page's dialog) |
 
 `python dry_run.py --near` starts Sinistra only 60 mm beyond the edge of the camera's view, to try the jog: when the
 bar asks for Sinistra, choose 5 and hold Y - about 12 s; the run goes on by itself.

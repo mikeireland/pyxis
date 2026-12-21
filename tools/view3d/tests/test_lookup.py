@@ -270,7 +270,7 @@ def part_page():
             p.wait_for("window.PYXIS && window.PYXIS.frame")
             time.sleep(1)
             typed(p, "Pyxis Test Target")
-            txt = card_text(p, "From SIMBAD")
+            txt = card_text(p, "Altitude")         # the checks' answer, not only the source line shown at once
             ok("Pyxis Test Target" in txt and "Altitude" in txt, "no internet: a star looked up before still opens its card")
             typed(p, "Achernar B")
             msg = tc.wait_or_none(p, "(d => d.innerText.includes('cannot be reached') && d.innerText)(document.getElementById('suggest'))", 10) or ""

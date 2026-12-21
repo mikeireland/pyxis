@@ -64,8 +64,11 @@ def card(frame, site, cfg, star, now, command_busy=None):
     tgt = frame.get("target")
     panel = frame["panel"]
 
+    # 2026-12-21: the tracking switch is in the window (the Robots panel), no longer in the config
+    sw = frame.get("switches") or {}
+    switched_off = frame["mode"] == "live" or (frame["mode"] == "test" and sw.get("said") and not sw.get("tracking"))
     add(frame.get("allow_tracking"), "Tracking from this window is on" if frame.get("allow_tracking") else
-        ("Tracking from this window is off (allow_tracking = false)" if frame["mode"] == "live" else "%s: no tracking from here" % frame["mode"].upper()))
+        ("Tracking from this window is off: switch it on in the Robots panel" if switched_off else "%s: no tracking from here" % frame["mode"].upper()))
     add(panel["running"] and not panel["estop_active"], "Panel running, emergency stop not pressed" if panel["running"] and not panel["estop_active"]
         else ("Emergency stop pressed" if panel["estop_active"] else "Panel not running: the emergency stop is not at hand"))
     stale = [n for n in active if frame["robots"][n].get("rc_age_s") is None or frame["robots"][n]["rc_age_s"] > 2.0]

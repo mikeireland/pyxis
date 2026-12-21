@@ -6,7 +6,8 @@ makes them, and every command the simulated robot controls get is noted.
 
   refusals     a wrong token or origin; Navis, an axis that is not X/Y/Z, speed 7, dir 0 (400 'bad jog'); a robot
                whose control loop is idle; the panel not running; an emergency stop: nothing reaches the robot
-  allow_jog    a live command program (not --fake) with allow_jog = false refuses before it asks any robot anything
+  switch       a live command program (not --fake) starts with the jog switch off and refuses before it asks any
+               robot anything (2026-12-21: switched in the window; tests/test_switches.py switches it)
   translate    not tracking: RC.translate there, the GUI's two commands back, and about speed x time moved
   keep-alive   no keep-alive from the page: zero within hold_timeout_s + 0.5 s; held longer than max_hold_s: zero
   released     let go before the press arrives: the press never begins
@@ -208,7 +209,7 @@ def main():
         got = moves(s, t0)
         ok(got == [], "the robot got nothing from the refused jogs %s" % got)
 
-        # ------------------------------------------------------------ live, allow_jog = false: refused before asking
+        # ------------------------------------------------------------ live, the jog switch off: refused before asking
         import world as wmod
 
         class Seen(wmod.Server):
@@ -224,13 +225,13 @@ def main():
         L = Cmd(W, sport, P.path, fake=False, env_extra={"PYXIS_VIEW_PORT_SETUP": ps2}, name="jog_live")
         others.append(L)
         jl = L.status().get("jog") or {}
-        ok(jl.get("allowed") is False and "allow_jog = false" in (jl.get("why_off") or ""), "live, allow_jog = false: /status says why (%s)" % jl.get("why_off"))
+        ok(jl.get("allowed") is False and jl.get("why_off") == "Jog from this window is off: switch it on in the Robots panel", "live, the jog switch off: /status says why (%s)" % jl.get("why_off"))
         _, code, r = L.jog()
         time.sleep(1.0)
-        ok(not r["ok"] and r["message"] == "Jog from this window is off (allow_jog = false in view3d_config.toml)" and not rec.seen,
-           "live, allow_jog = false: refused, and its robot control got nothing at all (%d requests): %s" % (len(rec.seen), r["message"]))
+        ok(not r["ok"] and r["message"] == "Jog from this window is off: switch it on in the Robots panel" and not rec.seen,
+           "live, the jog switch off: refused, and its robot control got nothing at all (%d requests): %s" % (len(rec.seen), r["message"]))
         _, code, r = L.jog(speed=7.0)
-        ok(not r["ok"] and "allow_jog" in r["message"] and not rec.seen, "also with wrong values: the switch first")
+        ok(not r["ok"] and r["message"] == "Jog from this window is off: switch it on in the Robots panel" and not rec.seen, "also with wrong values: the switch first")
         code, r = L.post("stop", {"robot": "Dextra"})
         ok(code == 400 and r["message"] == "bad robot", "Stop of a robot that is not in the run: 400 %s" % r["message"])
         L.kill()

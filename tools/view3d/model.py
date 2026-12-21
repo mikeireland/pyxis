@@ -22,6 +22,7 @@ SEARCH_STATES = ("SEARCHING", "PAUSED", "VERIFYING", "CENTRING", "FOUND", "HOLDI
 ST_ARCSEC = 14.2                            # deputy star tracker, arcsec per pixel (search_core.ST_ARCSEC)
 FI_ARCSEC = 0.67                            # FI camera, on the sky
 ESTOP_HOLD_S = 120.0                        # a finished emergency stop still counts as "pressed" this long
+SWITCHES_STALE_S = 5.0                      # the command program sends its switches every second (2026-12-21)
 
 
 def _num(v, default=None):
@@ -332,6 +333,9 @@ class Model:
     def __init__(self, cfg, store, mode="live", stars=None):
         self.cfg, self.store, self.mode = cfg, store, mode
         self.test_tracking = False
+        # the two safety switches (2026-12-21) as the command program of this mode last said (view_state.py
+        # /api/switches), and when (time.monotonic()); without it for SWITCHES_STALE_S: the config's (off) again
+        self.switches_said, self.switches_t = None, None
         self.site = Site.from_config(cfg)
         self.roster = [(n, s) for n, s in roster(cfg) if s != "absent"]
         self.active = active(cfg)
@@ -617,10 +621,11 @@ class Model:
             "site": {"lat_deg": self.site.lat, "lon_deg": self.site.lon},
             "reach": {"common_min_alt_deg": common, "min_target_alt_deg": float(self.lim.get("min_target_alt_deg", 45.0)),
                       "ready_turn_deg": float(self.lim.get("ready_turn_deg", 3.0)), "leaving_minutes": float(self.lim.get("leaving_minutes", 30.0))},
-            # live: only when Shan has switched it on in the config; test: only when the test harness started a
-            # command program against the simulated robots (view_state.py --cmd-port); a replay: never
-            "allow_tracking": (bool(self.cfg.get("allow_tracking", False)) and self.mode == "live")
-                              or (self.mode == "test" and self.test_tracking),
+            # live: only when the tracking switch is on (2026-12-21: switched in the window, as the command program
+            # says); test: only when the test harness started a command program against the simulated robots
+            # (view_state.py --cmd-port), and its switch is on; a replay: never
+            "allow_tracking": (self.mode == "live" or (self.mode == "test" and self.test_tracking)) and self.switch_on("tracking"),
+            "switches": self.switches() if self.mode != "replay" else None,
         }
         # how old the last answer of each source is (None: never answered): the checks must not take an old or
         # missing answer for 'fine' (the review of 2026-12-18)
@@ -635,6 +640,23 @@ class Model:
         frame["events"] = list(self.events)
         self.last = frame
         return frame
+
+    # ------------------------------------------------------------------ the two safety switches (2026-12-21)
+    def take_switches(self, tracking, jog):
+        """From view_state.py /api/switches: what the command program of this mode says now."""
+        self.switches_said, self.switches_t = {"tracking": bool(tracking), "jog": bool(jog)}, time.monotonic()
+
+    def switches(self):
+        """{"tracking", "jog", "said"}: as the command program said within SWITCHES_STALE_S, else as they start (the
+        config's, false: off; test: on, as the command program --fake starts them). said: from the command program."""
+        if self.switches_said is not None and time.monotonic() - self.switches_t < SWITCHES_STALE_S:
+            return dict(self.switches_said, said=True)
+        test = self.mode == "test"
+        return {"tracking": test or bool(self.cfg.get("allow_tracking", False)),
+                "jog": test or bool(self.cfg.get("allow_jog", False)), "said": False}
+
+    def switch_on(self, name):
+        return bool(self.switches()[name])
 
     # ------------------------------------------------------------------ stage (plan 7.3)
     def stage(self, panel, fs, cm_proc, rng, robots):

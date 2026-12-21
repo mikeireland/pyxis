@@ -6,7 +6,8 @@ makes a frame 5 times a second and sends it to the page over a WebSocket. Serves
     python view_state.py --replay FILE|FOLDER  a recording, or tools/make_night.py's night [--speed 5] [--start UNIX]
 
 Only on 127.0.0.1. Runs below normal priority, so that the panel always comes first. It sends nothing that changes
-anything: links.STATE_COMMANDS is the whole list of what it may send.
+anything: links.STATE_COMMANDS is the whole list of what it may send. The two safety switches (2026-12-21) are the
+command program's: it sends them here (POST /api/switches), and the frame and the card's checks show them.
 """
 import argparse
 import asyncio
@@ -206,6 +207,20 @@ class App:
         html = html.replace("__TOKEN__", self.token if give else "")
         return web.Response(text=html, content_type="text/html", headers={"Cache-Control": "no-store"})
 
+    async def api_switches(self, request):
+        """From view_command.py (2026-12-21): its two safety switches, every second. Only with the token, and only from
+        a command program of this program's own mode (a live one never sets a test view's switches, nor the reverse)."""
+        try:
+            b = json.loads(await request.text())
+        except ValueError:
+            raise web.HTTPBadRequest()
+        if not self.token or b.get("token") != self.token:
+            raise web.HTTPForbidden()
+        if b.get("mode") != self.model.mode:
+            return web.json_response({"ok": False, "message": "not this mode"})
+        self.model.take_switches(b.get("tracking") is True, b.get("jog") is True)
+        return web.json_response({"ok": True})
+
     async def api_frame(self, request):
         return web.Response(text=self.text, content_type="application/json")
 
@@ -240,6 +255,7 @@ def make_app(app):
     a.router.add_get("/api/frame", app.api_frame)
     a.router.add_get("/api/check", app.api_check)
     a.router.add_get("/api/lookups", app.api_lookups)
+    a.router.add_post("/api/switches", app.api_switches)
     a.router.add_static("/js/", os.path.join(HERE, "web", "js"))
     a.router.add_static("/vendor/", os.path.join(HERE, "web", "vendor"))
     a.router.add_static("/data/", os.path.join(HERE, "web", "data"))

@@ -67,7 +67,11 @@ def main():
     ok(all(r["name"] != "Dextra" for r in c["turns"]), "Dextra (in repair) is not part of the checks")
 
     f = frame(); f["allow_tracking"] = False
-    ok(refused(card(f), "allow_tracking = false")[0], "allow_tracking off")
+    ok(refused(card(f), "Tracking from this window is off: switch it on in the Robots panel")[0], "tracking switch off (live)")
+    f = frame(); f["mode"] = "test"; f["allow_tracking"] = False; f["switches"] = {"tracking": False, "jog": True, "said": True}
+    ok(refused(card(f), "Tracking from this window is off: switch it on in the Robots panel")[0], "tracking switch off (test, said by its command program)")
+    f = frame(); f["mode"] = "test"; f["allow_tracking"] = False; f["switches"] = {"tracking": True, "jog": True, "said": False}
+    ok(refused(card(f), "TEST: no tracking")[0], "a test view without a command program")
     f = frame(); f["mode"] = "replay"; f["allow_tracking"] = False
     ok(refused(card(f), "REPLAY: no tracking")[0], "a replay")
     f = frame(); f["panel"] = {"running": False, "estop_active": False}
@@ -162,7 +166,8 @@ def main():
         f["robots"][n]["pointing"] = None
     ra, dec = star_at(70.0, 30.0)
     ok(refused(card(f, ra, dec, "far"), "pointing of Navis and Sinistra unknown")[0], "switching with both pointings unknown: refused (not taken as 0 deg)")
-    ok(CFG.get("allow_tracking") is False, "allow_tracking is false in view3d_config.toml (the robots)")
+    ok(CFG.get("allow_tracking") is False and CFG.get("allow_jog") is False,
+       "allow_tracking and allow_jog are false in view3d_config.toml: both switches start off on the robots")
     print("\n%d failed" % len(fails) if fails else "\nall passed")
     return 1 if fails else 0
 

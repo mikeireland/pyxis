@@ -967,6 +967,42 @@ Tested offline only (simulated robots; not on the real robots), all of it on Lin
 
 To use it: `git pull` on the control PC, close the Robot View and open it again. Nothing on the robots.
 
+## 7s. Robot View: the two safety switches are in the window (21 December)
+
+Shan did not want to edit `view3d_config.toml` to switch on "Track this star" or the jog. They are now two buttons in
+the Robots panel: "Track: OFF/ON" beside the panel's title and "Jog: OFF/ON" beside "Move Sinistra" (中文: 跟踪：关/开,
+点动：关/开). Nothing else about what the robots may do has changed.
+
+- Off every time the view is opened: `view_command.py` holds them in memory only and starts them from `allow_tracking`
+  and `allow_jog` of the config, which stay `false` (`--fake`, the dry run and the tests: on, as before).
+- Switching one on opens a dialog that says what it lets the robots do and asks to check that nobody and nothing is in
+  the way and that the emergency stop is at hand. Cancel has the focus (Enter and Esc cancel, so does a click beside
+  it); "Switch on" can be pressed only after 0.6 s. Off is one click, no question.
+- `POST /switch {"name": "tracking"|"jog", "on", "confirmed"}`: on is refused without `"confirmed": true`; every switch
+  is in `logs/view_command_<date>.log`. Jog off lets go of a jog going on (zero velocity, as a release), also one that
+  was just beginning. Tracking off refuses every new Track and one being prepared is not started; a run already going
+  on goes on (Stop ends it). Stop needs no switch.
+- The command program sends the switches to the state program every second (`POST /api/switches`, with the token; it
+  takes them only from a command program of its own mode, live or test, and forgets them 5 s after the last), so the
+  card's check says "Tracking from this window is off: switch it on in the Robots panel" and hides Track.
+
+Tested offline only (simulated robots, Linux in the cloud): `tests/test_switches.py` (new, 72 checks: the command
+program, the jog switched off while held, a live command program starting with both off and its robot control getting
+nothing until the jog is switched on, the page in English and Chinese with real mouse and key events, layout at
+1366 x 768); TEST_RESULTS.
+
+Also in 7s, from the first use on the laptop (21 December):
+- The Robots panel lay 42 px over the view buttons' panel at the top left (window 1366 x 697, maximised), was cut off
+  and could not be moved. It now goes just under that panel, down to the camera strip, or past it to the bottom of the
+  window when it needs the room (the camera strip then moves to its right); in a window lower still it scrolls, Stop
+  all at its top. Its title line drags it anywhere in the window (kept in that browser); a double click puts it back.
+  `tests/test_panel_layout.py` (new, 86 checks): 1920 x 1080, 1366 x 768, 1366 x 697, 1366 x 650, 1280 x 600,
+  1100 x 520, both languages, the drag with real mouse events.
+- Navis's star tracker picture (3072 x 2048) takes some 0.55 s, more than the 0.5 s `slow_s` of all cameras, so
+  `view_cams.py` slowed it down to one picture in 30 s. It has `slow_s = 1.5` of its own now (`[cams.Navis_ST]`), and
+  no camera is asked again sooner than its last reply took (busy at most half the time). `tests/test_cams_slow.py`
+  (new, 10 checks): 0.6 s replies: a picture every 2.0 s, not slowed; 1.2 s: every 2.7 s, not slowed; 2 s: slowed.
+
 ## 8. Still open / not verified
 
 - The closed loop ran on Navis and Sinistra on 9 December with proportional gains only. The PI loop of 7j has
@@ -984,8 +1020,8 @@ To use it: `git pull` on the control PC, close the Robot View and open it again.
 - 7q (nothing pushes a stopped deputy) needs `fsm.py` on Navis pulled and restarted. Until then the new GUI's Stop stops
   the alignment through the old state machine's `stop_CMalign`, but a panel's stop, `RC.stop`, `stop_STprocess` or a lift
   leave it pushing the deputy (a run of the new `star_to_fibre.py` stops it after some 3 s).
-- 7r: the Robot View's jog has not moved a real robot yet; it stays off (`allow_jog = false`) until it is switched on
-  for a first try at 1 mm/s. The Stop of one robot has not been used on the real robots either.
+- 7r: the Robot View's jog has not moved a real robot yet; it is off until it is switched on in the window (7s) for a
+  first try at 1 mm/s. The Stop of one robot has not been used on the real robots either.
 
 ## Checklist for the next motion / on-sky test
 
