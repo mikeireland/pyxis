@@ -1061,20 +1061,33 @@ could not finish, make the tilt it had the target.
   stood then); then `RC.set_st 0` and `RC.track 1,0,0,0,0,0,0,0` (the GUI's Level button: nothing but the levelling)
   until it is within 0.05 deg, or within 0.25 deg with the legs no longer moving, and `RC.stop`. While it levels no leg
   may go higher than it was before the step or more than 30 mm lower (heights as the GUI's "mm from bottom", step counts
-  since the robot controller started: while they look like that, also not below 0 or above 40 mm, the GUI's top). When a leg gets within 1 mm of where it was, all three go down together (`RC.track 1,0,0,-1,...`, at most
+  since the robot controller started: while they look like that, also not below 0 or above 40 mm, the GUI's top). When a leg gets within 1 mm of where it was, all three go down together (`RC.track 1,0,0,-1.0,...`, 1 mm/s, at most
   8 mm in all; only then, because a leg that goes down needs room too, and so that the legs do not walk down each time
   it is levelled again). A leg within 0.3 mm of where it may go (and no more lowering), or more than
   5 minutes, makes the tilt it has now the target (`RC.update_offsets 0,0,droll,dpitch`): the legs stay, the robot works
   tilted; a leg 1 mm beyond stops it. Lifted meanwhile: waits until it is set down, as when it turns. The step is done
   when every robot is within 0.25 deg of its target (or tracks already); a robot level already does not move.
 - While it turns to the star (`track_once`) the same watch: a leg near where it may go makes the tilt the target again;
-  1 mm beyond, `stop_STprocess` and `RC.stop`, and the step fails. Once it tracks, the legs are no longer watched (the
-  pupil alignment and the jog move them on purpose).
+  1 mm beyond, `stop_STprocess` and `RC.stop`, and the step fails. Once it tracks (alignment, search, lock, fibre) a
+  loose watch only: a leg 5 mm beyond those limits makes the tilt it has the target again, once per further 0.5 mm, and
+  nothing is stopped (the pupil alignment and the jog move the legs on purpose; on a slope the levelling makes them
+  creep as the sky turns).
+- Decided after a review by Fable 5.2 (Shan asked for it where a choice was not clear): readings that do not look like
+  "mm from bottom" (bottom unknown): no leg more than 10 mm lower, not 30. No answer from RC.status while the legs go
+  down: lowering stopped at once (the review also suggested 0.5 mm/s instead of 1: tried, it could not keep up with a
+  rising leg on the simulated slope, so 1 mm/s stays, and a leg 0.3 mm above where it was stops the lowering too), the step fails after 3 in a row; `RC.stop` is sent again until answered (about 30 s).
+  A robot_driver older than this change does not report its target, so an earlier run's target is not known here:
+  the tilt is then never made the target (it could push the target past the tilt and the legs to their ends): the
+  robot is stopped and the step fails, asking for robot_driver to be built. Legs that read 0 (the controller just
+  started): no room down, so not levelled; the tilt becomes the target and it says to raise the legs 10-15 mm in the
+  GUI first if it should be level. A robot level already but left levelling (ROBOT_TRACK) is stopped.
 - The check for a wrong elevation direction now leaves out what the tilt has changed since the turn started:
   `alt > first + 900" + d and alt > 1.3 first + d`, d the largest change of roll and pitch seen.
 - A robot lifted and set down again (while it turns, or while the deputy is put in place) is levelled again before it
   turns.
 - `--progress`: `wait: "level"` with the robot.
+- Kept as they were after that review: done at 0.25 deg with the legs still; lowering only when needed (not 8 mm each
+  time); 300 s; the target reset to the configured one first; working tilted without asking anybody.
 
 **`servers/robot_controller` (robotControllerServerFuncs.cpp)**: `RC.status` also gives `roll_target`, `pitch_target`
 (what the levelling works towards) and `roll_offset`, `pitch_offset` (what `RC.update_offsets` has added to them).
@@ -1106,7 +1119,8 @@ compared with the middle of before and back (the spot wanders by itself). Less t
 expected from `[piezo] px_per_V`): the run ends, "压电没通电或没反应：X 推 +40 V 光斑动了 2.3 像素 …（正常约 24 像素，至少要 8）。
 先查 Navis 黑盒子里压电驱动的电源"; nothing else needs a person there. The piezos go back to where they were and the search
 holds again in any case. The star not seen on the FI camera: interrupted (the run tries again). `--no-piezo-test`
-leaves it out. ChiefAux not answering: the step fails (the lock could not work either).
+leaves it out. ChiefAux not answering: the step fails (the lock could not work either). A search that does not show PAUSED within 6 s:
+no test this time (said), the lock goes on: the search would otherwise turn the robot after the pushed spot.
 
 **`tools/view3d/sim/world.py`**: `CA.moveTipTiltPiezo`; `fi.dead` for a piezo driver without power.
 

@@ -117,6 +117,10 @@ LEVEL_STILL_S = 4.0         # for this long
 LEVEL_LOWER_MM = 8.0        # the three legs lowered together by at most this while levelling: room for the legs that go up
 LEVEL_ROOM_MM = 1.0         # ... when a leg is this close to where it was (and every leg this far from its bottom)
 LEVEL_DOWN_MAX_MM = 30.0    # no leg goes further down than this from where it was
+LEVEL_DOWN_UNKNOWN_MM = 10.0  # ... or than this, when the readings do not look like "mm from bottom" (bottom unknown)
+LEVEL_Z_MM_S = 1.0          # the three legs go down together at this rate (mm/s); 0.5 could not keep up with a rising leg
+LEVEL_WATCH_MM = 5.0        # while it tracks (alignment, search, lock, fibre): legs this far beyond the limits of the
+                            # step "level" make the tilt they have the target again (once per further 0.5 mm), no stop
 LEVEL_NEAR_MM = 0.3         # a leg this close to where it may go: the tilt it has now becomes the target
 LEVEL_OVER_MM = 1.0         # a leg this far beyond it: the robot is stopped
 LEVEL_TIMEOUT_S = 300.0     # not level after this: the tilt it has now becomes the target
@@ -126,6 +130,10 @@ LEG_TOP_MM = 40.0           # the GUI's and the 3-D view's top for Z
 
 class StepFailed(Exception):
     pass
+
+
+class OldDriver(Exception):
+    """freeze() with a robot_driver that does not report its levelling target: a StepFailed after the robot is stopped."""
 
 
 class Interrupted(StepFailed):
@@ -193,7 +201,8 @@ class Night(object):
             self.log_file = os.path.join(folder, time.strftime("star_to_fibre_%Y%m%d.log"))
         # 2026-12-18: for the 3-D view, which step and what the run waits for (run --go --progress FILE)
         self.progress_file = getattr(args, "progress", None) if getattr(args, "go", False) else None
-        self.leg_limits, self.level_offsets, self.homes, self.old_driver = {}, {}, {}, set()    # 2026-12-21: see level_one
+        self.leg_limits, self.level_offsets, self.homes, self.old_driver = {}, {}, {}, set()
+        self.watch = {}             # name: leg limits while it tracks (see watch_legs)    # 2026-12-21: see level_one
         self.progress = {"steps": STEPS, "step": None, "wait": None, "done": False, "failed": None, "started": time.time(),
                          "deputy": self.deputy}
 
@@ -439,7 +448,7 @@ class Night(object):
         top at 40 mm). While they look like that (all within -2 and LEG_TOP_MM + 5 mm), also not below 0 and not above
         LEG_TOP_MM: a robot started with its legs up then rather levels less than it pushes a leg."""
         plausible = all(-2.0 <= x <= LEG_TOP_MM + 5.0 for x in h)
-        self.leg_limits[name] = [(max(x - LEVEL_DOWN_MAX_MM, min(0.0, x)) if plausible else x - LEVEL_DOWN_MAX_MM,
+        self.leg_limits[name] = [(max(x - LEVEL_DOWN_MAX_MM, min(0.0, x)) if plausible else x - LEVEL_DOWN_UNKNOWN_MM,
                                   min(x + spare, max(LEG_TOP_MM, x))) for x in h]
 
     def leg_check(self, name, s):
@@ -453,15 +462,27 @@ class Night(object):
             return "near"
         return ""
 
+    def at_bottom(self, name, s):
+        """A leg near 0 "mm from bottom" with 0 as its lower limit: no room to go down (e.g. the robot controller was
+        just started, which counts the legs from 0)."""
+        h, lim = self.legs(s) or [], self.leg_limits.get(name) or []
+        return any(lo == 0.0 and x < lo + LEVEL_NEAR_MM + 0.2 for x, (lo, hi) in zip(h, lim))
+
     def legs_text(self, name, s):
         h, lim = self.legs(s) or [], self.leg_limits.get(name) or []
         return "，".join("%.1f mm（%.1f 到 %.1f）" % (x, lo, hi) for x, (lo, hi) in zip(h, lim))
 
     def freeze(self, name, s, why):
-        """The tilt the robot has now becomes its levelling target: the legs stay where they are."""
+        """The tilt the robot has now becomes its levelling target: the legs stay where they are. Not with a robot_driver
+        older than 21 December: it does not report its target, so what an earlier run of this tool set (or the GUI) is
+        not known here, and "now minus the configured target" could push the target beyond the tilt: the legs would go
+        on to their ends. Then OldDriver (the caller stops the robot)."""
         t, g = self.tilt(s), self.level_target(name, s)
         if t is None:
             return
+        if "roll_target" not in s or "pitch_target" not in s:
+            raise OldDriver("%s：%s。它的机器人控制程序是旧版，不报调平目标，这里不能安全地把现在的倾斜设为目标，所以停下了。"
+                            "在 %s 上重新编译 robot_driver 后再运行同一条命令；或者先在 GUI 里手动调平，再运行" % (name, why, name))
         d = (t[0] - g[0], t[1] - g[1])
         self.robots[name].rc("RC.update_offsets 0,0,%.1f,%.1f" % d)
         o = self.level_offsets.get(name, (0.0, 0.0))
@@ -533,6 +554,8 @@ class Night(object):
             if e <= LEVEL_GOOD_DEG:
                 self.set_leg_limits(name, h0, 2 * LEVEL_NEAR_MM)
                 self.say("%s 本来就是平的（差 %.2f°）" % (name, e))
+                if s.get("gss_state") == "ROBOT_TRACK":
+                    self.stop_hard(r)       # not left levelling on its own with nobody watching its legs
                 return
             self.note(wait="level", robot=name)
             # 2026-12-21: no leg higher than it was; when one gets close to that, all three go down together (at most
@@ -542,12 +565,22 @@ class Night(object):
             self.say("%s：调平（只动腿），差 %.2f°。腿不会比开始时高；有腿快到时，三条腿一起降，最多 %.0f mm" % (
                 name, e, LEVEL_LOWER_MM))
             r.rc("RC.set_st 0")
-            level, z, m0 = "RC.track 1,0,0,%d,0,0,0,0", 0, sum(h0) / 3.0      # as the GUI's Level button, z in mm/s
+            level, z, m0 = "RC.track 1,0,0,%.1f,0,0,0,0", 0, sum(h0) / 3.0    # as the GUI's Level button, z in mm/s
             r.rc(level % z)
-            t0, why, seen, told = time.time(), None, [], False
+            t0, why, seen, told, missed = time.time(), None, [], False, 0
             while True:
                 time.sleep(0.5)
                 s = r.rc_status() or {}
+                if not s:
+                    # no answer: the legs must not go on down meanwhile (the controller has no timeout for that)
+                    missed += 1
+                    if z:
+                        r.rc(level % 0)
+                        z = 0
+                    if missed < 3:
+                        continue
+                    raise StepFailed("%s 调平的时候不回话了（连着 %d 次），已让它停下" % (name, missed))
+                missed = 0
                 if "accelerometer" in (s.get("fault") or ""):
                     raise Lifted(name, s.get("fault"))
                 if s.get("gss_state") != "ROBOT_TRACK":
@@ -568,15 +601,18 @@ class Night(object):
                     down = min(x - lo for x, (lo, hi) in zip(h, lim))
                     lowered = m0 - sum(h) / 3.0
                     # from 1 mm of room on, down until 2.5 mm (or 8 mm in all, or a leg near its bottom)
-                    want = -1 if up < (2.5 * LEVEL_ROOM_MM if z else LEVEL_ROOM_MM) and lowered < LEVEL_LOWER_MM and down > LEVEL_ROOM_MM else 0
+                    want = -LEVEL_Z_MM_S if up < (2.5 * LEVEL_ROOM_MM if z else LEVEL_ROOM_MM) and lowered < LEVEL_LOWER_MM and down > LEVEL_ROOM_MM else 0
                     if want != z:
                         r.rc(level % want)
                         z = want
                         if z and not told:
                             told = True
                             self.say("%s：有腿快到开始时的高度了，三条腿一起往下降（最多 %.0f mm）" % (name, LEVEL_LOWER_MM))
-                if legs == "near" and not z:
+                # lowering may not keep up with a leg that goes up: no more than LEVEL_NEAR_MM higher than it was
+                if legs == "near" and (not z or (h and min(hi - x for x, (lo, hi) in zip(h, lim)) < -LEVEL_NEAR_MM)):
                     why = "腿到头了（%s）" % self.legs_text(name, s)
+                    if self.at_bottom(name, s):
+                        why += "。腿的读数在底部，没有往下的余量，所以没调平；想调平，先在 GUI 里把三条腿一起升 10–15 mm 再运行"
                 elif time.time() - t0 > LEVEL_TIMEOUT_S:
                     why = "%.0f 秒还没调平（还差 %s°）" % (LEVEL_TIMEOUT_S, "%.2f" % e if e is not None else "?")
                 if why:
@@ -585,10 +621,23 @@ class Night(object):
                     self.freeze(name, s, why)
                     self.legs_stay(name)
                     break
+        except OldDriver as old:
+            self.stop_hard(r)
+            raise StepFailed(str(old))
         except BaseException:
-            r.rc("RC.stop")         # never leave it levelling on its own: nothing would watch its legs
+            self.stop_hard(r)       # never leave it levelling on its own: nothing would watch its legs
             raise
-        r.rc("RC.stop")
+        self.stop_hard(r)
+
+    def stop_hard(self, r, tries=10):
+        """RC.stop, again until it is answered (about 30 s at most): a robot left levelling, or with its legs going
+        down, would go on by itself."""
+        for k in range(tries):
+            if r.rc("RC.stop") is not None:
+                return True
+            time.sleep(2.0)
+        self.say("注意：%s 不回 RC.stop（试了 %d 次）。它可能还在动腿：用急停或 GUI 停它" % (r.name, tries))
+        return False
 
     def legs_stay(self, name, seconds=3.0, timeout_s=12.0):
         """After freeze(): the legs should stop. A leg beyond where it may go: StepFailed (the caller stops the robot)."""
@@ -732,9 +781,12 @@ class Night(object):
                 continue
             if lifts:
                 self.note(wait=None, robot=None)
-            # 2026-12-21: from now on the pupil alignment and the jog move the legs on purpose: the limits of the
-            # step "level" no longer say anything (the next levelling sets new ones)
-            self.leg_limits.pop(name, None)
+            # 2026-12-21: from now on the pupil alignment and the jog move the legs on purpose, and the levelling goes
+            # on while the sky turns (on a slope the legs creep, about 2 mm an hour at 3 deg): watched loosely, see
+            # watch_legs
+            lim = self.leg_limits.pop(name, None)
+            if lim:
+                self.watch[name] = [[lo - LEVEL_WATCH_MM, hi + LEVEL_WATCH_MM] for lo, hi in lim]
             return
 
     def wait_set_down(self, name, fault):
@@ -789,7 +841,12 @@ class Night(object):
                     name, self.legs_text(name, s)))
             h = self.legs(s)
             if legs == "near" and h and (not held or max(abs(a - b) for a, b in zip(h, held)) > 0.1):
-                self.freeze(name, s, "转向时腿到头了（%s）" % self.legs_text(name, s))
+                try:
+                    self.freeze(name, s, "转向时腿到头了（%s）" % self.legs_text(name, s))
+                except OldDriver as old:
+                    self.fsm("stop_STprocess %s" % name)
+                    self.stop_hard(r)
+                    raise StepFailed(str(old))
                 held = h                # again only once they have moved since
             if s.get("st_state") and s["st_state"] != state:
                 state = s["st_state"]
@@ -920,6 +977,8 @@ class Night(object):
         now = time.time()
         for name in self.robots:
             st, s = self.robot_state(name)
+            if st == "tracking":
+                self.watch_legs(name, s)
             if st in ("tracking", "turning", "silent"):
                 off.pop(name, None)
                 continue
@@ -933,6 +992,29 @@ class Night(object):
             if st == "lifted":
                 raise Interrupted("%s 被抬起或倾斜了，自己停了跟踪（%s）" % (name, s.get("fault")))
             raise StepFailed("%s 自己停了：%s" % (name, s.get("fault")))
+
+    def watch_legs(self, name, s):
+        """2026-12-21 (review of the change by Fable 5.2): while it tracks, a leg LEVEL_WATCH_MM beyond the limits of
+        the step "level": the tilt it has now becomes its levelling target (the legs stop there), and the limits move
+        on by 0.5 mm, so this happens again only if the leg goes on. Nothing is stopped: the alignment moves the legs
+        too, on purpose. With an old robot_driver only a line is said."""
+        lim, h = self.watch.get(name), self.legs(s)
+        if not lim or not h:
+            return
+        out = [k for k, (x, (lo, hi)) in enumerate(zip(h, lim)) if x > hi or x < lo]
+        if not out:
+            return
+        text = "，".join("%.1f mm" % x for x in h)
+        for k in out:
+            if h[k] > lim[k][1]:
+                lim[k][1] = h[k] + 0.5
+            else:
+                lim[k][0] = h[k] - 0.5
+        try:
+            self.freeze(name, s, "跟踪时腿走出了调平时的范围 %.0f mm 以上（%s）" % (LEVEL_WATCH_MM, text))
+        except OldDriver:
+            self.say("注意：%s 跟踪时腿走出了调平时的范围 %.0f mm 以上（%s）。它的控制程序是旧版，这里不改它的调平目标；"
+                     "看一下它的腿" % (name, LEVEL_WATCH_MM, text))
 
     def stop_alignment_of_stopped_deputy(self):
         """2026-12-18: stop the pupil alignment of a deputy that does not track. Each alignment step would translate it
@@ -1274,9 +1356,12 @@ class Night(object):
             v0 = (float(r["Sinistra_X_V"]), float(r["Sinistra_Y_V"]))
         except (KeyError, TypeError, ValueError):
             raise StepFailed("ChiefAux（Navis 上的压电服务器）不回话，测不了压电，也开不了细锁")
-        paused = self.ask_json("FS", "pause 1").get("ok")
-        if paused:
-            self.wait(lambda: self.ask_json("FS", "status").get("state") == "PAUSED", 6.0)
+        paused = self.ask_json("FS", "pause 1").get("ok")     # not ok: nothing runs, nothing turns the robot
+        if paused and not self.wait(lambda: self.ask_json("FS", "status").get("state") == "PAUSED", 6.0):
+            # the search would turn the robot after a spot that the piezos move: rather no test
+            self.ask_json("FS", "resume")
+            self.say("注意：搜索 6 秒没暂停，这次不做压电小测试（细锁照开）")
+            return
         moved = []
         try:
             for k, (axis, flag) in enumerate((("X", 2), ("Y", 3))):

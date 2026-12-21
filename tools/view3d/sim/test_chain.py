@@ -811,6 +811,7 @@ def level():
         return              # an older version: only the first part
     level_run()
     level_short()
+    level_bottom()
 
 
 def level_turn():
@@ -900,9 +901,36 @@ def level_short():
         code, text = tool(w, "run", "--go", "--to", "level", quiet=True)
         check(code == 0 and "调平目标回到配置里的值" in text and "不硬伸腿" in text,
               "set down elsewhere: the target back to the configuration, then the tilt it has again (exit %s)" % code)
-        check(min(s.legs()) > min(legs1) - 8.5, "the legs did not walk down by more than one lowering (%.1f -> %.1f mm)" % (
-            min(legs1), min(s.legs())))
+        mean = lambda h: sum(h) / 3.0     # one leg may go far down when it levels; all three together at most 8 mm
+        check(mean(s.legs()) > mean(legs1) - 9.0,      # 8 mm and what one poll (0.5 s at 1 mm/s) may add
+               "the legs did not walk down by more than one lowering (mean %.1f -> %.1f mm)" % (
+            mean(legs1), mean(s.legs())))
         tool(w, "stop", quiet=True)
+    finally:
+        w.stop()
+
+
+def level_bottom():
+    # 4. legs read 0 (the robot controller was just started: it counts from 0, the GUI calls that the bottom): no room
+    # to go down, so no levelling. A robot_driver that reports its target: the tilt it has becomes the target, said
+    # why; an older one: the robot is stopped (it cannot tell what an earlier run set), told to build robot_driver
+    w = begin()
+    try:
+        ra, dec = w.star
+        n = w.rc["Navis"]
+        n.report_targets = False
+        sloping(w, height=0.0)
+        code, text = tool(w, "run", "--target", "%.5f,%.5f" % (ra, dec), "--go", "--to", "level")
+        check(code == 1 and "重新编译 robot_driver" in text and n.state != 4 and max(abs(x) for x in n.legs()) < 1.0,
+              "legs at 0, older robot_driver: stopped, told to build robot_driver, legs stay (exit %s, Navis state %s, legs %s)" % (
+                  code, n.state, ["%.2f" % x for x in n.legs()]))
+        n.report_targets = True
+        code, text = tool(w, "run", "--go", "--to", "level")
+        legs = [x for r in w.rc.values() for x in r.legs()]
+        check(code == 0 and "没有往下的余量" in text and "不硬伸腿" in text and max(abs(x) for x in legs) < 1.0
+              and all(r.state != 4 for r in w.rc.values()),
+              "legs at 0: the tilt it has becomes the target, said why; legs stay, robots stopped (exit %s, legs %s)" % (
+                  code, ["%.2f" % x for x in legs]))
     finally:
         w.stop()
 
