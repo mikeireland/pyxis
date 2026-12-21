@@ -61,6 +61,9 @@ def popen(args, breakaway=False, **kw):
     """subprocess.Popen without a console window; breakaway: outside the job this program runs in, when that job
     allows it (the launcher's does); where it does not (a terminal's own job), started inside it."""
     flags = NO_WINDOW | (BREAKAWAY if breakaway else 0)
+    # 2026-12-21: never this program's own input. A guard started under dry_run.py (whose input is a pipe while it
+    # waits for Enter) inherited that pipe and hung as Python started: the run never began (test_lang on Windows)
+    kw.setdefault("stdin", subprocess.DEVNULL)
     try:
         return subprocess.Popen(args, creationflags=flags, **kw)
     except OSError:

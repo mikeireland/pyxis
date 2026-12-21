@@ -15,7 +15,7 @@ view_command.py --fake and view_cams.py --fake as dry_run.py starts them.
              are dispatched by the test: a headless Chrome has no other window to go to); greyed out while held
              (the alignment starts): let go
   tracking   tracking: RC.track there and back, still tracking after it
-  greyed     greyed out with the reason beside: allow_jog off (a live command program), levelling before the slew,
+  greyed     greyed out with the reason beside: the jog switch off (a live command program), levelling before the slew,
              alignment moving, emergency stop; a press on a greyed-out button sends nothing
   speed      the speed chosen is the speed sent; Z never faster than z_max
   arrows     X+ and Y+ in the scene point as geometry.body_to_world() at headings 0, 90, 210 and the robot's own
@@ -129,7 +129,7 @@ def layout(p, what, h):
        "%s: the camera strip, the card and the run bar on the screen (to be compared)" % what)
     bad = [s for s, r in others.items() if overlap(m, r)]
     ok(not bad, "%s: clear of %s%s" % (what, ", ".join(others), (": over " + ", ".join("%s %s" % (s, others[s]) for s in bad)) if bad else ""))
-    for longest in ("Jog from this window is off (allow_jog = false in view3d_config.toml)",
+    for longest in ("Jog from this window is off: switch it on in the Robots panel",
                     "Could not confirm that Sinistra stopped: look at it"):
         p.eval("window.PYXIS.motion.say(window.__tr(%r), 30); 1" % longest)
         m2 = rect(p, "#motion")
@@ -385,7 +385,7 @@ def main():
         greyed("the alignment moving", "Pupil alignment is moving Sinistra", lambda: setattr(P, "align_on", True), lambda: setattr(P, "align_on", None))
         greyed("emergency stop", "Emergency stop pressed", lambda: P.press("stopping"), lambda: setattr(P, "estop", None))
         time.sleep(2)
-        # allow_jog = false: a live command program (not --fake) in place of the test one, its Sinistra a recorder
+        # the jog switch off: a live command program (not --fake) in place of the test one, its Sinistra a recorder
         import world as wmod
 
         class Seen(wmod.Server):
@@ -400,7 +400,7 @@ def main():
         C.kill()
         L = Cmd(W, sport, P.path, fake=False, env_extra={"PYXIS_VIEW_PORT_SETUP": ps2}, name="motion_live", port=cport, token=token)
         others.append(L)
-        greyed("allow_jog = false", "Jog from this window is off (allow_jog = false in view3d_config.toml)", lambda: None, lambda: None)
+        greyed("the jog switch off (as a live command program starts)", "The jog switch is off (above)", lambda: None, lambda: None)
         ok(not rec.seen, "and that robot control got nothing at all (%d requests)" % len(rec.seen))
         L.kill()
         rec.quit = True

@@ -16,6 +16,10 @@ early      (2026-12-18) the deputy lifted while it turns to the star, before the
 stopped    (2026-12-18) nothing moves a deputy that somebody has stopped: its pupil alignment used to translate it on and
            on (Stop pressed after the run, lifted, Stop pressed while a run waits for the alignment); the state machine
            now stops the alignment by itself, the run ends and says why, and the same command brings it back
+recover    (2026-12-21) interrupted after the deputy is in place, the run tries again by itself instead of ending:
+           Sinistra lifted while the fine lock holds the star; the star gone from the FI camera for 100 s (a cloud);
+           Navis lifted during the pupil alignment, then with --recover 1 a second interruption ends the run; Sinistra
+           stopped by somebody during the search still ends the run at once, and it is left standing
 single     (2026-12-20) stop --robot NAME, the 3-D view's Stop of one robot: the deputy alone (its pupil alignment, move
            to a distance, tracking and LEDs; Navis goes on tracking), Navis alone (the deputy goes on tracking and
            aligning), both as before, and a robot that is not in this run (nothing sent at all)
@@ -620,11 +624,134 @@ def single():
         w.stop()
 
 
+def recover():
+    w = begin()
+    try:
+        ra, dec = w.star
+        s, nav = w.rc["Sinistra"], w.rc["Navis"]
+        progress = os.path.join(w.dir, "progress.json")
+        result = []
+
+        def start(*extra):
+            result.clear()
+            if os.path.exists(progress):
+                os.remove(progress)         # not the last run's
+            run = threading.Thread(target=lambda: result.append(tool(
+                w, "run", "--target", "%.5f,%.5f" % (ra, dec), "--go", "--progress", progress, *extra, quiet=True)))
+            run.start()
+            return run
+
+        def at(steps, timeout=900):
+            return wait_for(lambda: (read_progress(progress).get("step") in steps and not read_progress(progress).get("wait")
+                                     and read_progress(progress)) or result, timeout)
+
+        def pushes(robot, since, until):
+            """Alignment steps sent to Sinistra in [since, until] that would move it (not zero)."""
+            return [m for t, m in list(s.seen) if since < t < until and m.startswith("RC.receive_AlignmentError")
+                    and any(abs(float(v)) > 1e-9 for v in m.split(None, 1)[1].split(","))]
+
+        def finished(what, t0, tries, timeout=1500):
+            wait_for(lambda: result, timeout)
+            code, text = result[0] if result else (None, "TIMEOUT")
+            check(code == 0 and ("这次运行中途被打断了 %d 次，都自己恢复了" % tries) in text,
+                  "%s: the run goes on to the fibre (exit %s, %.0f s, %d tries)" % (what, code, time.time() - t0, text.count("自动恢复，第")))
+            part, _ = light(w, 10)
+            check(part > 0.5, "%.0f %% of the light goes in" % (100 * part))
+            p = read_progress(progress)
+            check(p.get("done") and not p.get("failed"), "progress file: done, not failed")
+            return text
+
+        # 1. Sinistra lifted while the fine lock holds the star
+        t0 = time.time()
+        start()
+        p = at(("lock", "fibre"))
+        check(bool(p) and not result, "the run reaches the fine lock (%.0f s)" % (time.time() - t0))
+        if result:
+            return
+        s.lift(6.0, turn_deg=2.0)
+        t1 = time.time()
+        p = wait_for(lambda: read_progress(progress).get("wait") in ("recover", "set_down") and read_progress(progress), 60)
+        check(bool(p) and not result, "lifted: the run does not end, it tries again (%s)" % (p or {}).get("wait"))
+        off = wait_for(lambda: fsm_process(w, "CM") == "STOP", 15)
+        check(bool(off), "the pupil alignment is stopped (%.1f s)" % (time.time() - t1))
+        back = wait_for(lambda: s.state == 4 and s.st >= 1, 300)
+        late = pushes(s, t1 + 1.5, time.time())
+        check(bool(back) and not late, "Sinistra tracks again (%.0f s after the lift); %d alignment steps that would move it "
+              "before that" % (time.time() - t1, len(late)))
+        text = finished("lifted during the lock", t0, 1)
+        check("被抬起或倾斜了" in text and "先停下搜索和细锁" in text, "it says why, and that it stops the search and the lock first")
+
+        # 2. a cloud: the star gone from the FI camera for 100 s while the fine lock is starting
+        w.ask(w.fs_port, "FS.stop")
+        w.ask(w.fi.port, "FI.enable_tiptiltservo 0")
+        t0 = time.time()
+        start()
+        p = at(("lock",))
+        check(bool(p) and not result, "search again, now the fine lock (%.0f s)" % (time.time() - t0))
+        w.fi.hide = True
+        t_hide = time.time()
+        p = wait_for(lambda: read_progress(progress).get("wait") == "recover" and read_progress(progress), 200)
+        check(bool(p) and not result and (p.get("recover") or {}).get("n") == 1,
+              "no star on the FI camera: the run does not end, it tries again (%s)" % (p or {}).get("recover"))
+        time.sleep(max(0.0, t_hide + 100 - time.time()))
+        w.fi.hide = False
+        wait_for(lambda: result, 1500)
+        code, text = result[0] if result else (None, "TIMEOUT")
+        tries = text.count("自动恢复，第")
+        check(code == 0 and tries >= 1 and ("中途被打断了 %d 次，都自己恢复了" % tries) in text,
+              "a cloud for 100 s: the run goes on to the fibre (exit %s, %.0f s, %d tries)" % (code, time.time() - t0, tries))
+        part, _ = light(w, 10)
+        check(part > 0.5, "%.0f %% of the light goes in" % (100 * part))
+
+        # 3. Navis lifted during the pupil alignment; with --recover 1, Sinistra lifted in the search then ends the run
+        code, _ = tool(w, "stop", quiet=True)
+        check(code == 0 and standing(w), "stop: both standing")
+        w.cm.offset[1] += 30.0             # 30 mm to the side: the alignment has some way to go
+        t0 = time.time()
+        start("--recover", 1)
+        p = wait_for(lambda: (read_progress(progress).get("wait") == "align" and read_progress(progress)) or result, 900)
+        check(bool(p) and not result, "the pupil alignment has started (%.0f s)" % (time.time() - t0))
+        nav.lift(6.0)
+        t1 = time.time()
+        off = wait_for(lambda: fsm_process(w, "CM") == "STOP", 15)
+        check(bool(off) and not result, "Navis lifted: Sinistra's pupil alignment is stopped, the run goes on (%.1f s)" % (time.time() - t1))
+        p = at(("search",), 900)
+        check(bool(p) and not result and nav.state == 4 and fsm_process(w, "CM") == "TRACKING",
+              "Navis tracks again, Sinistra aligned again, now the search (%.0f s)" % (time.time() - t1))
+        s.lift(6.0)
+        wait_for(lambda: result, 120)
+        code, text = result[0] if result else (None, "TIMEOUT")
+        check(code == 1 and "已经自动恢复了 1 次（上限 1）" in text, "the second interruption ends the run (exit %s)" % code)
+        check(read_progress(progress).get("failed"), "progress file: failed")
+        tool(w, "stop", quiet=True)
+
+        # 4. Sinistra stopped by somebody during the search: the run ends, no try again, it is left standing
+        time.sleep(8)
+        t0 = time.time()
+        start()
+        p = at(("search",), 900)
+        check(bool(p) and not result, "the search runs (%.0f s)" % (time.time() - t0))
+        w.ask(s.port, "RC.translate 1,0,0,0,0,0,0,0")      # the Stop button on Sinistra's Robot Control tab
+        w.ask(s.port, "RC.translate 0,0,0,0,0,0,0,0")
+        t1 = time.time()
+        wait_for(lambda: result, 60)
+        code, text = result[0] if result else (None, "TIMEOUT")
+        check(code == 1 and "有人让它停的" in text and "自动恢复，第" not in text,
+              "stopped by somebody: the run ends at once and does not try again (exit %s, %.1f s)" % (code, time.time() - t1))
+        time.sleep(5)
+        late = pushes(s, t1 + 3.0, time.time())
+        check(s.state == 2 and not s.moving() and not late and nav.state == 4,
+              "Sinistra is left standing (%d alignment steps that would move it); Navis tracks" % len(late))
+        tool(w, "stop", quiet=True)
+    finally:
+        w.stop()
+
+
 SET_DOWN_S = 10.0       # as in star_to_fibre.py
 
 
 if __name__ == "__main__":
-    for part in sys.argv[1:] or ["chain", "faults", "elevation", "operator", "far", "manual", "early", "stopped", "single"]:
+    for part in sys.argv[1:] or ["chain", "faults", "elevation", "operator", "far", "manual", "early", "stopped", "single", "recover"]:
         print("\n===== %s" % part, flush=True)
         globals()[part]()
     print("\n%d failures%s" % (len(failures), ": " + "; ".join(failures) if failures else ""))

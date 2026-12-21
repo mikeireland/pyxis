@@ -86,7 +86,7 @@ const EXACT = {
   'Fibre camera': '光纤相机', 'Science camera': '科学相机',
   // the card of a star (checks.py)
   'below the horizon': '在地平线以下', 'Tracking from this window is on': '可以从这个窗口跟踪',
-  'Tracking from this window is off (allow_tracking = false)': '这个窗口的跟踪功能关着（allow_tracking = false）',
+  'Tracking from this window is off: switch it on in the Robots panel': '这个窗口的跟踪开关关着：在「机器人」面板里打开',
   'Can be tracked for hours': '还能跟踪好几个小时',
   'Target server not answering: cannot tell which star the robots track now': '目标服务器没回话：看不出机器人现在跟的是哪颗星',
   'Already the target': '已经是目标了', 'Nothing else running': '没有别的在运行',
@@ -100,7 +100,7 @@ const EXACT = {
   'Another tracking command is running': '已经有一个跟踪命令在运行',
   'the present star': '现在这颗星', 'this star': '这颗星', 'the deputies': '副星',
   // the command program (view_command.py)
-  'Tracking from this window is off (allow_tracking = false in view3d_config.toml)': '这个窗口的跟踪功能关着（view3d_config.toml 里 allow_tracking = false）',
+  'tracking was switched off': '跟踪开关被关掉了',
   'Another command from this window is still running': '这个窗口的另一个命令还在运行',
   "The old star's stop could not confirm that the robots stand: nothing new started": '停原来那颗星时，没能确认机器人停住了：没有启动新的',
   'Started': '开始了', 'Stopped': '停了', 'Stopped.': '已停止。', 'refused': '被拒绝了', 'The command program does not answer.': '命令程序没回话。',
@@ -110,11 +110,14 @@ const EXACT = {
   'ended by the emergency stop': '急停结束了它',
   // the Robots panel: Stop of one robot and the jog (view_command.py, 2026-12-20)
   'bad robot': '机器人名字不对', 'bad jog': '点动的参数不对', 'Released': '松手了', 'Not connected': '没连上',
-  'Jog from this window is off (allow_jog = false in view3d_config.toml)': '这个窗口的点动功能关着（view3d_config.toml 里 allow_jog = false）',
+  'Jog from this window is off: switch it on in the Robots panel': '这个窗口的点动开关关着：在「机器人」面板里打开',
   'No jog: the addresses of the robots cannot be read': '不能点动：读不到机器人的地址',
   'No jog: no robot or no speed for it in the config': '不能点动：配置里没有能点动的机器人或速度',
   'Another jog is still on': '另一个点动还没结束', 'emergency stop': '急停', 'Stop pressed': '按了停', 'Track pressed': '按了跟踪',
   'the command program is closing': '命令程序正在关闭', 'not confirmed yet': '还没确认',
+  // the two safety switches of the Robots panel (view_command.py /switch, 2026-12-21)
+  'Switched on': '打开了', 'Switched off': '关掉了', 'Not confirmed': '没确认', 'bad switch': '开关的参数不对',
+  'Jog switched off': '点动开关关掉了',
   // the baseline box
   'not a number': '不是数字', '0.5 to 2.5 m': '要在 0.5 到 2.5 米之间',
 };

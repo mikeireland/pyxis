@@ -6,7 +6,8 @@ makes a frame 5 times a second and sends it to the page over a WebSocket. Serves
     python view_state.py --replay FILE|FOLDER  a recording, or tools/make_night.py's night [--speed 5] [--start UNIX]
 
 Only on 127.0.0.1. Runs below normal priority, so that the panel always comes first. It sends nothing that changes
-anything: links.STATE_COMMANDS is the whole list of what it may send.
+anything: links.STATE_COMMANDS is the whole list of what it may send. The two safety switches (2026-12-21) are the
+command program's: it sends them here (POST /api/switches), and the frame and the card's checks show them.
 """
 import argparse
 import asyncio
@@ -22,6 +23,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import checks   # noqa: E402
 import links    # noqa: E402
+from lookup import Lookup             # noqa: E402
 from model import Model, load_stars   # noqa: E402
 from raw import Recorder               # noqa: E402
 from store import Store                # noqa: E402
@@ -72,6 +74,7 @@ class App:
             mode = "test" if args.fake else "live"
         self.stars = load_stars()
         self.model = Model(self.cfg, self.store, mode, self.stars)
+        self.lookup = Lookup(self.cfg, self.stars, fake=bool(args.fake))   # 2026-12-21: names not in the local list
         self.frame = None
         self.text = "null"
         self.clients = set()
@@ -136,6 +139,9 @@ class App:
                     m = json.loads(msg.data)
                 except ValueError:
                     continue
+                if m.get("type") == "lookup":       # SIMBAD can take seconds: the frames go on meanwhile
+                    asyncio.ensure_future(self.lookup_reply(ws, m))
+                    continue
                 reply = self.handle(m)
                 if reply is not None:
                     await ws.send_str(json.dumps(clean(reply), ensure_ascii=False))
@@ -171,6 +177,23 @@ class App:
             return dict(self.check(m), type="card", id=m.get("id"))
         return None
 
+    async def lookup_reply(self, ws, m):
+        """A star name that the page's list does not have: lookups.json, else SIMBAD (lookup.py). Only reads."""
+        try:
+            out = await asyncio.get_running_loop().run_in_executor(None, self.lookup.find, m.get("name"))
+        except Exception as e:      # never let a lookup take the state program down
+            out = {"ok": False, "why": "failed", "detail": repr(e)[:300]}
+        out.update(type="lookup", id=m.get("id"), name=m.get("name"))
+        try:
+            await ws.send_str(json.dumps(clean(out), ensure_ascii=False))
+        except Exception:
+            pass
+
+    async def api_lookups(self, request):
+        """The stars looked up before, for the page's name list."""
+        return web.Response(text=json.dumps(clean(self.lookup.known()), ensure_ascii=False), content_type="application/json",
+                            headers={"Cache-Control": "no-store"})
+
     def check(self, m):
         f = self.frame or self.model.frame(self.now())
         star = {"ra": m.get("ra"), "dec": m.get("dec"), "name": m.get("name"), "mag": m.get("mag")}
@@ -183,6 +206,20 @@ class App:
         give = self.model.mode == "live" or (self.model.mode == "test" and self.model.test_tracking)
         html = html.replace("__TOKEN__", self.token if give else "")
         return web.Response(text=html, content_type="text/html", headers={"Cache-Control": "no-store"})
+
+    async def api_switches(self, request):
+        """From view_command.py (2026-12-21): its two safety switches, every second. Only with the token, and only from
+        a command program of this program's own mode (a live one never sets a test view's switches, nor the reverse)."""
+        try:
+            b = json.loads(await request.text())
+        except ValueError:
+            raise web.HTTPBadRequest()
+        if not self.token or b.get("token") != self.token:
+            raise web.HTTPForbidden()
+        if b.get("mode") != self.model.mode:
+            return web.json_response({"ok": False, "message": "not this mode"})
+        self.model.take_switches(b.get("tracking") is True, b.get("jog") is True)
+        return web.json_response({"ok": True})
 
     async def api_frame(self, request):
         return web.Response(text=self.text, content_type="application/json")
@@ -217,6 +254,8 @@ def make_app(app):
     a.router.add_get("/ws", app.ws_handler)
     a.router.add_get("/api/frame", app.api_frame)
     a.router.add_get("/api/check", app.api_check)
+    a.router.add_get("/api/lookups", app.api_lookups)
+    a.router.add_post("/api/switches", app.api_switches)
     a.router.add_static("/js/", os.path.join(HERE, "web", "js"))
     a.router.add_static("/vendor/", os.path.join(HERE, "web", "vendor"))
     a.router.add_static("/data/", os.path.join(HERE, "web", "data"))

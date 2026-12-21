@@ -10,8 +10,11 @@ python = ''
 
 deputy = "Sinistra"          # the deputy that is aligned and searched (fi_search.py only does Sinistra)
 baseline_m = 1.3             # default distance of the ideal place (coarse metrology d_mm, camera to LEDs); 0.5-2.5
-allow_tracking = false       # the "Track this star" button. Only Shan switches it on, before its first use on the robots.
-allow_jog = false            # the X/Y/Z jog buttons of the Robots panel (2026-12-20). Only Shan switches it on. Stop needs no switch.
+# The two safety switches are switched in the window since 2026-12-21 (Robots panel, "Safety switches": on only after a
+# dialog asks to confirm, off with one click). These two are only where they start every time the view is opened:
+# keep them false, so that both are off until somebody switches them on in the window. Stop needs no switch.
+allow_tracking = false       # the "Track this star" button of the card
+allow_jog = false            # the X/Y/Z jog buttons of the Robots panel
 
 # active: connected, checked, waited for. repair: drawn grey, "In repair", never asked. absent: not drawn at all.
 [robots]
@@ -143,6 +146,8 @@ server = "Navis.ST"
 command = "FST.getlatestimage 2,1"
 small_every_s = 2.0
 large_per_s = 1.0
+slow_s = 1.5                 # 2026-12-21: its 3072 x 2048 picture takes some 0.55 s (the laptop, indoors); 0.5 s
+                             # slowed it down to one picture in 30 s. Slower than 1.5 s: slowed down as the others
 robot = "Navis"
 
 [cams.Sinistra_CM]

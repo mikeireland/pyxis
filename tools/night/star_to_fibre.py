@@ -48,6 +48,14 @@ the run ends, and whenever a run ends with the deputy not tracking, its pupil al
 step would translate it (the robot controller does that with RC.receive_AlignmentError when it does not track). The
 state machine does the same from 18 December on; this also covers one that is older.
 
+Interrupted later, the run tries again by itself (2026-12-21, Shan): from the pupil alignment on (alignment, search,
+fine lock, fibre), a robot lifted or tipped, the star lost (clouds, a bump), the search or the fine lock failing, do not
+end the run. It stops the search and the fine lock, waits until a lifted robot stands again, and does the steps again
+from the beginning: each step looks first at how things are now, so what is still right is skipped and what the
+interruption undid is done again (tracking, the LEDs and the pupil alignment, the search, the lock). At most --recover
+times (10) and for at most RECOVER_TOTAL_MIN minutes from the first interruption; then it ends as before. A robot that
+somebody stopped (no fault) still ends the run at once, and nothing aligns a deputy before both robots track again.
+
 While the star is held on the fibre, the search server measures which pixel of the deputy's star tracker belongs to it
 and notes it down. "run" reports it at the end. It is the default for the next nights only after "calibration --save".
 """
@@ -79,12 +87,21 @@ LEDS_STILL_PX = 3.0         # "standing still": every LED coordinate within this
 LEDS_MM = (400.0, 4000.0)   # the distance the pair gives must be possible: noise gives "LEDs" from 0.16 to 10 m (9 Dec)
 SET_DOWN_S = 10.0           # a robot that stopped itself because it was lifted: tracks again after this long of the above
 SET_DOWN_STILL_DEG = 1.0    # before the LED step: "set down" is roll and pitch possible (< 15 deg) and within this
-LIFTS_MAX = 5               # lifted more often than this while turning to the star: the step fails
+LIFTS_MAX = 10              # lifted more often than this while turning to the star: the step fails (5 until 21 Dec)
 SEARCH_SILENT_S = 60.0      # the search server not answering this long: the step fails
+# interrupted from the pupil alignment on: the run tries again by itself (2026-12-21)
+RECOVER_MAX = 10            # times (--recover)
+RECOVER_TOTAL_MIN = 60.0    # minutes from the first interruption: no more tries after this
+RECOVER_PAUSE_S = 5.0       # between the interruption and the next try
 
 
 class StepFailed(Exception):
     pass
+
+
+class Interrupted(StepFailed):
+    """2026-12-21: a step from the pupil alignment on was interrupted by something the run can recover from by itself
+    (a robot lifted, the star lost, the search or the fine lock failing). cmd_run tries again (Night.recover)."""
 
 
 class Lifted(StepFailed):
@@ -605,11 +622,13 @@ class Night(object):
         return ("fault" if fault else "stopped"), s
 
     def still_tracking(self, off):
-        """2026-12-18: during the pupil alignment both robots must go on tracking. Each alignment step sends the deputy
+        """2026-12-18: during the pupil alignment (2026-12-21: and the search, the fine lock and the fibre) both robots
+        must go on tracking. Each alignment step sends the deputy
         RC.receive_AlignmentError, and its robot controller translates a deputy that does not track: the alignment
         would push a robot that somebody has just stopped, or that is being lifted. So the run ends, and the deputy's
         alignment is stopped (see stop_alignment_of_stopped_deputy). off: since when each robot has not been tracking
-        (kept by the caller). A moment between two states (3 s) is let pass, as in place()."""
+        (kept by the caller). A moment between two states (3 s) is let pass, as in place(). Lifted: Interrupted, the run
+        tries again by itself (2026-12-21); stopped by somebody, or another fault: the run ends."""
         now = time.time()
         for name in self.robots:
             st, s = self.robot_state(name)
@@ -624,7 +643,7 @@ class Night(object):
                 raise StepFailed("%s 不跟踪了，也没有报错：是有人让它停的（Stop 按钮、stop_STprocess 或 RC.stop）。"
                                  "停它的人想让它停，所以这里不自己重新开始。要接着做，重新运行同一条命令" % name)
             if st == "lifted":
-                raise StepFailed("%s 被抬起或倾斜了，自己停了跟踪（%s）。放好以后，重新运行同一条命令" % (name, s.get("fault")))
+                raise Interrupted("%s 被抬起或倾斜了，自己停了跟踪（%s）" % (name, s.get("fault")))
             raise StepFailed("%s 自己停了：%s" % (name, s.get("fault")))
 
     def stop_alignment_of_stopped_deputy(self):
@@ -647,6 +666,51 @@ class Night(object):
                      "Stop Align，不然对准会推它" % (self.deputy, why, self.deputy))
             return
         self.say("%s 不在跟踪（%s），把它的光瞳对准也停了：不然对准的每一步都会平移这台停着的机器人" % (self.deputy, why))
+
+    def recover(self, error, step, n, since):
+        """2026-12-21 (Shan): a step from the pupil alignment on was interrupted (Interrupted). True: do the steps again
+        (each looks first at how things are now); False: the run ends, as before. n: tries so far; since: when the first
+        interruption came. The search and the fine lock are stopped: they start again from the beginning once both
+        robots track and the deputy is aligned again. Nothing is started here: a robot that somebody has stopped ends
+        the run, and a lifted one is only waited for (the steps start it again)."""
+        if n >= self.args.recover:
+            self.say("已经自动恢复了 %d 次（上限 %d），这次不再自己重来" % (n, self.args.recover))
+            return False
+        if since is not None and time.time() - since > 60.0 * RECOVER_TOTAL_MIN:
+            self.say("从第一次被打断起已经过了 %.0f 分钟（上限 %.0f 分钟），这次不再自己重来" % ((time.time() - since) / 60.0, RECOVER_TOTAL_MIN))
+            return False
+        lifted = []
+        for name in self.robots:
+            st, s = self.robot_state(name)
+            end = time.time() + 3.0         # a moment between two states, as in still_tracking
+            while st in ("stopped", "fault") and time.time() < end:
+                time.sleep(0.5)
+                st, s = self.robot_state(name)
+            if st == "stopped":
+                self.say("%s 不跟踪了，也没有报错：是有人让它停的。停它的人想让它停，所以不自己重来" % name)
+                return False
+            if st == "fault":
+                self.say("%s 自己停了：%s。这不是被抬起，不自己重来" % (name, s.get("fault")))
+                return False
+            if st == "lifted":
+                lifted.append((name, s.get("fault")))
+        self.say("[%s] 被打断了：%s。自动恢复，第 %d 次（最多 %d 次）" % (CHINESE[step], error, n + 1, self.args.recover))
+        self.note(wait="recover", robot=None, place=None, recover={"n": n + 1, "max": self.args.recover, "step": step, "why": str(error)})
+        self.stop_alignment_of_stopped_deputy()
+        if self.process("CM", self.deputy) != "STOP":
+            # also while the deputy tracks: Navis may have been lifted (its camera measures the LEDs), or the deputy
+            # bumped. The alignment step starts it again once both track and the LEDs stand still (place)
+            self.say("停下 %s 的光瞳对准，等两台都重新跟上、灯稳定以后再开" % self.deputy)
+            self.fsm("stop_CMalign %s" % self.deputy)
+        if STEPS.index(step) >= STEPS.index("search"):
+            self.say("先停下搜索和细锁，等两台重新跟上、对准以后再从头开始：搜索 %s" % self.ask("FS", "stop"))
+            if self.lock_state()[1].get("flag"):
+                self.say("细锁：%s" % self.ask("FI", "enable_tiptiltservo 0", SLOW_MS))
+        for name, fault in lifted:
+            self.wait_set_down(name, fault)
+        time.sleep(RECOVER_PAUSE_S)
+        self.say("重新从头检查每一步：还好的跳过，被打断弄坏的重新做")
+        return True
 
     def place(self):
         """Waits until the coarse metrology camera on Navis sees both LEDs of the deputy and the deputy stands still:
@@ -765,7 +829,7 @@ class Night(object):
                     return
                 raise StepFailed("上下偏差停在 %+.1f mm 不动了：%s 的腿多半到头了。把 Navis 升高一些再来" % (a[0], self.deputy))
             if time.time() - t0 > ALIGN_TIMEOUT_S:
-                raise StepFailed("光瞳对准 %.0f 分钟没收敛（上下 %+.1f mm，左右 %+.1f mm）" % ((ALIGN_TIMEOUT_S / 60,) + a[:2]))
+                raise Interrupted("光瞳对准 %.0f 分钟没收敛（上下 %+.1f mm，左右 %+.1f mm）" % ((ALIGN_TIMEOUT_S / 60,) + a[:2]))
 
     # -------------------------------------------------------------- 6 camera
     def camera_done(self):
@@ -813,15 +877,18 @@ class Night(object):
         rings = [int(v) for v in str(self.args.rings).split(",")]
         s = self.ask_json("FS", "status")
         attempts = rings if not s.get("running") else [None] + rings
+        off = {}
         for n in attempts:
             if n is not None:
+                self.still_tracking(off)
                 r = self.ask_json("FS", "start %d" % n, 10000)
                 if not r.get("ok"):
-                    raise StepFailed("搜索没有开始：%s" % r.get("message", "不回话"))
+                    raise Interrupted("搜索没有开始：%s" % r.get("message", "不回话"))
                 self.say("螺旋搜索，%d 圈（%d 个点）：%s 一小步一小步地转" % (n, (2 * n + 1) ** 2, self.deputy))
             said, t_said, t_heard = "", 0.0, time.time()
             while True:
                 time.sleep(1.0)
+                self.still_tracking(off)    # 2026-12-21: lifted meanwhile, or stopped by somebody
                 s = self.ask_json("FS", "status")
                 state = s.get("state", "")
                 if s:
@@ -842,8 +909,10 @@ class Night(object):
                     continue
                 if state == "NOT_FOUND":
                     break
-                raise StepFailed("搜索结束了：%s %s" % (state, s.get("note", "")))
-        raise StepFailed("%d 圈都没找到。先在收光镜头前放一张白纸，看 %s 的光有没有照进来" % (rings[-1], self.deputy))
+                # 2026-12-21: stopped by somebody (FS.stop) ends the run; failed (the star lost, a robot not tracking,
+                # waited too long for the plate solver): the run tries again
+                raise (StepFailed if state == "STOPPED" else Interrupted)("搜索结束了：%s %s" % (state, s.get("note", "")))
+        raise Interrupted("%d 圈都没找到（云？）。一直这样的话，在收光镜头前放一张白纸，看 %s 的光有没有照进来" % (rings[-1], self.deputy))
 
     # -------------------------------------------------------------- 8 lock
     def lock_state(self):
@@ -867,10 +936,11 @@ class Night(object):
             reply = self.ask("FI", "enable_tiptiltservo %d" % flag, SLOW_MS) or "不回话"
             self.say("开细锁：%s" % reply)
             if "servo on" not in reply and "already" not in reply:
-                raise StepFailed("细锁没有开起来：%s" % reply)
-        since = [None]
+                raise Interrupted("细锁没有开起来：%s" % reply)
+        since, off = [None], {}
 
         def steady():
+            self.still_tracking(off)    # 2026-12-21
             if not self.lock_done()[0]:
                 since[0] = None
                 return False
@@ -878,7 +948,7 @@ class Night(object):
             return time.time() - since[0] > 4
         if not self.wait(steady, 90):
             d, _ = self.lock_state()
-            raise StepFailed("细锁 90 秒没有稳定锁住：%s（%s）" % (self.lock_done()[1], d.get("why", "")))
+            raise Interrupted("细锁 90 秒没有稳定锁住：%s（%s）" % (self.lock_done()[1], d.get("why", "")))
 
     # -------------------------------------------------------------- 9 fibre
     def fibre_done(self):
@@ -898,16 +968,18 @@ class Night(object):
             reply = self.ask("SC", "connect", SLOW_MS)
             if "Waiting" not in (self.ask("SC", "status") or ""):
                 raise StepFailed("科学相机连不上：%s" % reply)
+        off = {}
         for radius in (6, 10):
             f = self.ask_json("FS", "status").get("fibre") or {}
             if not f.get("running"):
                 r = self.ask_json("FS", "fibre %d,0,%g" % (radius, self.args.science_exposure), 10000)
                 if not r.get("ok"):
-                    raise StepFailed("找光纤没有开始：%s" % r.get("message", "不回话"))
+                    raise Interrupted("找光纤没有开始：%s" % r.get("message", "不回话"))
             self.say("把目标像素在 ±%d 像素里一点一点挪，看科学相机上有没有光" % radius)
             said, t_said = "", 0.0
             while True:
                 time.sleep(1.0)
+                self.still_tracking(off)    # 2026-12-21
                 f = self.ask_json("FS", "status").get("fibre") or {}
                 if f and (f.get("state") != said or time.time() - t_said > 20):
                     said, t_said = f.get("state"), time.time()
@@ -924,8 +996,8 @@ class Night(object):
                 self.say("这个目标像素只在内存里。要长期用，就把它写进 NavisFiberInjection.toml 的 %s target_x、target_y" % self.deputy)
                 return
             if f.get("state") != "NO_LIGHT":
-                raise StepFailed("找光纤结束了：%s %s" % (f.get("state"), f.get("note", "")))
-        raise StepFailed("目标周围 ±10 像素里，科学相机上都看不到光。可能的原因：星太暗（加长 --science-exposure）；光纤没接到合束器；"
+                raise (StepFailed if f.get("state") == "STOPPED" else Interrupted)("找光纤结束了：%s %s" % (f.get("state"), f.get("note", "")))
+        raise Interrupted("目标周围 ±10 像素里，科学相机上都看不到光。可能的原因：星太暗（加长 --science-exposure）；光纤没接到合束器；"
                          "光谱不在读出的窗口里（fi_search.toml 的 [fibre] window）")
 
     # -------------------------------------------------------------- the star tracker pixel, measured again
@@ -1007,24 +1079,45 @@ def cmd_run(night, args):
         return 2
     if not args.go:
         print("这是预览，什么都没动。加 --go 才会做（机器人会动，要有人在旁边，能马上断电机电源）。\n")
-    for step in STEPS[first:last + 1]:
+    tries, since = 0, None
+    while True:
+        step = STEPS[first]
         try:
-            night.note(step=step, wait=None, robot=None, place=None)
-            ok, text = getattr(night, step + "_done")()
-            if ok:
-                night.say("[%s] 已经好了：%s" % (CHINESE[step], text))
-                continue
-            night.say("[%s] %s" % (CHINESE[step], text))
-            if not args.go:
-                continue
-            getattr(night, step + "_do")()
-            if step == "stars":
-                continue
-            ok, text = getattr(night, step + "_done")()
-            if not ok:
-                raise StepFailed(text)
-            night.say("[%s] 好了：%s" % (CHINESE[step], text))
+            for step in STEPS[first:last + 1]:
+                night.note(step=step, wait=None, robot=None, place=None)
+                ok, text = getattr(night, step + "_done")()
+                if ok:
+                    night.say("[%s] 已经好了：%s" % (CHINESE[step], text))
+                    continue
+                night.say("[%s] %s" % (CHINESE[step], text))
+                if not args.go:
+                    continue
+                getattr(night, step + "_do")()
+                if step == "stars":
+                    continue
+                ok, text = getattr(night, step + "_done")()
+                if not ok:
+                    # 2026-12-21: the alignment, search, lock or fibre not right just after it was done: interrupted
+                    # too (e.g. the lock lost again at once)
+                    raise (Interrupted if step in ("align", "search", "lock", "fibre") else StepFailed)(text)
+                night.say("[%s] 好了：%s" % (CHINESE[step], text))
+            break
         except StepFailed as error:
+            if args.go and isinstance(error, Interrupted):
+                # 2026-12-21: interrupted from the pupil alignment on: try again by itself, at most --recover times
+                try:
+                    again = night.recover(error, step, tries, since)
+                except StepFailed as other:         # e.g. a lifted robot not set down within --place-wait
+                    error, again = other, False
+                except KeyboardInterrupt:
+                    again = None
+                if again:
+                    tries, since = tries + 1, since or time.time()
+                    continue
+                if again is None:
+                    night.say("被打断。机器人不会因此停下；要停下，运行 star_to_fibre.py stop")
+                    night.note(failed="被中断了（Ctrl+C）", wait=None)
+                    return 130
             night.say("[%s] 停在这一步：%s" % (CHINESE[step], error))
             night.note(failed=str(error), wait=None)
             if args.go:
@@ -1037,6 +1130,8 @@ def cmd_run(night, args):
             night.say("被打断。机器人不会因此停下；要停下，运行 star_to_fibre.py stop")
             night.note(failed="被中断了（Ctrl+C）", wait=None)
             return 130
+    if tries:
+        night.say("这次运行中途被打断了 %d 次，都自己恢复了" % tries)
     night.note(step=STEPS[last], wait=None, done=True)
     if args.go and last >= STEPS.index("search"):
         night.calibration_report(90)
@@ -1146,6 +1241,9 @@ def main(argv=None):
     p.add_argument("--place-wait", type=float, default=PLACE_WAIT_MIN,
                    help="minutes to wait for the deputy to be put where Navis's coarse metrology camera sees its LEDs")
     p.add_argument("--progress", help="write the step and what the run waits for into this JSON file (for the 3-D view)")
+    p.add_argument("--recover", type=int, default=RECOVER_MAX,
+                   help="interrupted from the pupil alignment on (lifted, star lost, search or lock failing): try again "
+                        "by itself at most so many times (0: end the run as before)")
     p = sub.add_parser("watch", help="read-only: one line every few seconds")
     p.add_argument("--every", type=float, default=5.0)
     p.add_argument("--seconds", type=float, default=0.0, help="stop after this long (0: until interrupted)")
@@ -1159,7 +1257,8 @@ def main(argv=None):
     p.add_argument("--undo", action="store_true", help="back to the default before the last one saved")
     args = parser.parse_args(argv)
     for name, value in (("target", None), ("name", None), ("exposure", 20.0), ("gain", 24.0), ("rings", "4,8,13"),
-                        ("place_wait", PLACE_WAIT_MIN), ("progress", None), ("max_turn", 45.0), ("robot", None)):
+                        ("place_wait", PLACE_WAIT_MIN), ("progress", None), ("max_turn", 45.0), ("robot", None),
+                        ("recover", RECOVER_MAX)):
         if not hasattr(args, name):
             setattr(args, name, value)
     if args.robot and args.robot not in ("Navis", args.deputy):

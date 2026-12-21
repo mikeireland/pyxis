@@ -11,6 +11,7 @@
 // all of them go through post(), which gives back the command program's answer.
 import { fmtMin } from './astro.js';
 import { T, tr } from './i18n.js';
+import { hms, dms } from './coords.js';
 
 const STEPS_EN = ['Ready', 'Target', 'Star images', 'Turning', 'Tracking', 'Deputy in place', 'Alignment', 'Search', 'Fine lock',
   'Fibre'];
@@ -123,6 +124,13 @@ export class Picker {
       return T(r + ' stopped tracking when it was lifted or tipped. Set it down: once it has stood still for 10 s, it turns to the star again by itself.',
                r + ' 被抬起或倾斜，自己停了跟踪。把它放下：站稳 10 秒后，会自己重新转向星。');
     }
+    if (p.wait === 'recover') {
+      // 2026-12-21: interrupted from the pupil alignment on; star_to_fibre.py tries again by itself (--recover)
+      const r = p.recover || {};
+      const n = r.n ? ' (' + r.n + ' / ' + r.max + ')' : '', zn = r.n ? '（第 ' + r.n + ' 次，最多 ' + r.max + ' 次）' : '';
+      return T('Interrupted: the run tries again by itself' + n + '. Hands off the robots.',
+               '被打断了' + (r.why ? '：' + r.why : '') + '。程序自动重来' + zn + '。别碰机器人。');
+    }
     if (p.wait === 'retrack') {
       const r = p.robot || dep;
       return T(r + ' is set down: it levels and turns to the star again. Hands off it.', r + ' 放好了：正在重新调平、转向星。手离开它。');
@@ -158,6 +166,20 @@ export class Picker {
     return h + '</div>';
   }
 
+  source(s) {
+    // 2026-12-21: where a star not in the local list came from (main.js: SIMBAD, looked up before, typed in), and its
+    // coordinates both ways, so that a slip is seen before Track
+    const pos = () => 'RA ' + hms(s.ra) + ' (' + s.ra.toFixed(4) + '°), Dec ' + dms(s.dec) + ' (' + s.dec.toFixed(4) + '°)';
+    if (s.typed) return '<div class="legend" style="color:var(--warn)">' + T('Typed in: ', '手输坐标：') + pos() + '</div>';
+    const l = s.looked_up;
+    if (!l) return '';
+    if (l.local) return '<div class="legend">' + T('Found in SIMBAD' + (l.main_id ? ' as ' + esc(l.main_id) : '') + ': this star of the local list',
+      'SIMBAD 查到' + (l.main_id ? '（' + esc(l.main_id) + '）' : '') + '：就是本地星表里的这颗') + '</div>';
+    const when = l.t ? new Date(l.t * 1000).toLocaleString() : '';
+    return '<div class="legend">' + T('From SIMBAD', '来自 SIMBAD') + (l.server ? ' (' + esc(l.server) + ')' : '') + (when ? T(', ', '，') + when : '') +
+      T(': ', '：') + pos() + '</div>';
+  }
+
   show(b, on, how = '') { const d = on ? how : 'none'; if (b.style.display !== d) b.style.display = d; }
 
   renderBar(f) {
@@ -188,8 +210,9 @@ export class Picker {
     this.show(this.el, true, 'flex');
     const c = this.card, s = this.star;
     const run = !!(this.cmd && this.cmd.running) || this.starting;
-    let h = '<h3>' + s.name + '</h3>';
-    h += '<div class="legend">' + T('mag ', '星等 ') + (s.mag ?? '?') + (s.also && s.also.length ? ' · ' + s.also.join(', ') : '') + '</div>';
+    let h = '<h3>' + esc(s.name) + '</h3>';
+    h += '<div class="legend">' + T('mag ', '星等 ') + (s.mag ?? '?') + (s.also && s.also.length ? ' · ' + esc(s.also.join(', ')) : '') + '</div>';
+    h += this.source(s);
     let canTrack = false;
     if (!c) h += '<div>' + T('Checking…', '检查中…') + '</div>';
     else {

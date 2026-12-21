@@ -8,7 +8,10 @@ Limits (plan 9.2): one request in flight per camera; a small picture every small
 picture of that camera open, at most large_per_s a second (the fibre camera at most fi_max_while_search while the
 search, the hold or the fine lock runs, because the search reads the same camera); a reply slower than slow_s doubles
 the interval, up to max_interval_s, and each quick reply divides it by 4 again. A camera that is
-not running is asked every not_running_s. Only the commands in links.CAMERA_COMMANDS can be sent.
+not running is asked every not_running_s. 2026-12-21: a camera can have a slow_s of its own (Navis's star tracker:
+its 3072 x 2048 picture takes some 0.55 s on the laptop, and with 0.5 s for all it was slowed down to one picture in
+30 s); and a camera is never asked again sooner than its last reply took (busy at most half the time), whatever its
+interval. Only the commands in links.CAMERA_COMMANDS can be sent.
 
 HTTP on 127.0.0.1 only:
     /cams                    JSON: every camera, its pictures per second, the age of its last picture, its state
@@ -111,7 +114,7 @@ class Camera:
             self.asked.append(time.time())
             del self.asked[:-2000]
             try:
-                reply = link.ask(self.c["command"], timeout=max(2.0, float(self.glob.get("slow_s", 0.5)) * 8))
+                reply = link.ask(self.c["command"], timeout=max(2.0, self.slow_s() * 8))
             except links.NotAllowed:
                 self.state = "command not allowed"
                 return
@@ -132,12 +135,22 @@ class Camera:
                 del self.got[:-200]
             else:
                 self.state = why
-            if dt > float(self.glob.get("slow_s", 0.5)):
-                self.slow_factor = min(self.slow_factor * 2.0, 64.0)
-            elif self.slow_factor > 1.0:
-                self.slow_factor = max(1.0, self.slow_factor / 4.0)     # quick again: back in a few steps
-            nxt = t0 + self.interval()
+            nxt = self.after(t0, dt)
         link.close()
+
+    def slow_s(self):
+        """A reply slower than this is slow: the camera's own slow_s, else the [cams] one (2026-12-21)."""
+        return float(self.c.get("slow_s", self.glob.get("slow_s", 0.5)))
+
+    def after(self, t0, dt):
+        """A request sent at t0 (time.monotonic()) took dt s: when to send the next. A slow reply doubles the interval
+        (up to max_interval_s), a quick one divides it by 4 again; and never sooner than dt after the reply came, so
+        that a camera that is slow to send its picture is busy at most half the time."""
+        if dt > self.slow_s():
+            self.slow_factor = min(self.slow_factor * 2.0, 64.0)
+        elif self.slow_factor > 1.0:
+            self.slow_factor = max(1.0, self.slow_factor / 4.0)     # quick again: back in a few steps
+        return max(t0 + self.interval(), t0 + 2.0 * dt)
 
     def wake(self):
         with self.cond:

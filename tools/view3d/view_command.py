@@ -15,25 +15,27 @@ actions, nothing else:
                                                    id again keeps it going (every 0.2 s from the page)
     POST /jog_stop {"token"[, "id"]}               let go: zero velocity (without id: whatever jog is on)
     POST /status   {"token"}                       what it is doing; the last lines of its log; its progress file
-                                                   (which step, and what it waits for); the jog
+                                                   (which step, and what it waits for); the jog; the two switches
+    POST /switch   {"token", "name", "on"          2026-12-21: the two safety switches, "tracking" (the Track button)
+                    [, "confirmed"]}               and "jog" (the X/Y/Z jog), switched in the window (Robots panel).
+                                                   On needs "confirmed": true (the page asks first); off never waits.
 
-Track and Stop send no robot command themselves: star_to_fibre.py does. The jog is the one thing this program sends
-to a robot itself, straight to its robot control, and only what links.JOG_COMMANDS allows: RC.status, RC.get_movement,
+Track and Stop send no robot command themselves: star_to_fibre.py does. The jog is the one thing this program sends to
+a robot itself, straight to its robot control, and only what links.JOG_COMMANDS allows: RC.status, RC.get_movement,
 RC.stop, and a translation along X, Y or Z of at most 5 mm/s with RC.track (a robot in the closed loop goes on
 tracking, as the GUI's buttons since 2026-12-18) or RC.translate (one that does not track); the GUI's commands to let
-go. allow_jog in the config must be true (live; false by default: Shan switches it on); it is not asked for Stop, and
-Stop never waits for anything but itself. The robot controller has no time-out of its own: a velocity stays until the
-next command. So this program lets go for the page: no keep-alive for hold_timeout_s (1 s), or held for max_hold_s
-(20 s), or an emergency stop, Stop or Track, or this program closing (the launcher asks it to before it closes the
-window): zero velocity. Before it sends the zero it reads RC.status: a robot that is no longer in the state the jog
-began in (somebody stopped it, it was lifted, the state machine took it over) gets nothing, so that a stopped robot is
-never set tracking again. A jog is refused while the robot levels or turns to its star, does not track nor translate,
-does not answer, while its pupil alignment or a move to a set distance runs (they set its velocities on every step),
-while the panel is not running or its emergency stop is pressed, while Track or Stop is under way, and upwards from
-z_top_mm (40 mm, as the GUI).
+go. The jog switch must be on (see below); it is not asked for Stop, and Stop never waits for anything but itself. The
+robot controller has no time-out of its own: a velocity stays until the next command. So this program lets go for the
+page: no keep-alive for hold_timeout_s (1 s), or held for max_hold_s (20 s), or an emergency stop, Stop or Track, or
+this program closing (the launcher asks it to before it closes the window): zero velocity. Before it sends the zero it
+reads RC.status: a robot that is no longer in the state the jog began in (somebody stopped it, it was lifted, the
+state machine took it over) gets nothing, so that a stopped robot is never set tracking again. A jog is refused while
+the robot levels or turns to its star, does not track nor translate, does not answer, while its pupil alignment or a
+move to a set distance runs (they set its velocities on every step), while the panel is not running or its emergency
+stop is pressed, while Track or Stop is under way, and upwards from z_top_mm (40 mm, as the GUI).
 
 Before starting a run, the state program's checks are made again (GET /api/check of view_state.py) and must all
-pass; allow_tracking in the config must be true (live; false by default: Shan switches it on). One action at a time:
+pass; the tracking switch must be on, also at the last look just before starting. One action at a time:
 a second Track while one is being prepared or runs is refused; Stop pressed while a Track is being prepared (for
 instance while the old star is being stopped) means it is not started; if the old star's stop cannot confirm that the
 robots stand, nothing new is started. Just before starting, with the action still held, the emergency stop is read
@@ -46,8 +48,16 @@ stop does). Requests must carry the token given at start (environment PYXIS_VIEW
 from the page's own origin; only 127.0.0.1. Every request, check and result goes into logs/view_command_<date>.log;
 the run's output into logs/track_<time>.txt.
 
-    python view_command.py                    the robots (refuses Track unless allow_tracking = true, the jog unless
-                                              allow_jog = true; Stop always)
+The two safety switches (2026-12-21, Shan: no more editing the config to switch them): this program holds them, in
+memory only. Every start of this program begins from allow_tracking and allow_jog of the config (false: off; --fake:
+on, as before), so closing and opening the view switches them off again. The page switches them with POST /switch,
+on only after its own confirmation dialog; off at once. Off for the jog lets go of a jog going on (zero velocity);
+off for tracking refuses every new Track, and one being prepared is not started, but a run already going on is not
+ended (Stop does that). They are also sent to the state program (POST /api/switches, every second and at once on a
+change) so that the card shows the same: it takes them from a command program of its own mode only.
+
+    python view_command.py                    the robots (refuses Track and the jog until they are switched on in the
+                                              window; Stop always)
     python view_command.py --fake PORT_SETUP  the simulated robots of the tests (PYXIS_NIGHT_OVERRIDE must point every
                                               server at 127.0.0.1; never in a replay)
 """
@@ -74,6 +84,10 @@ import links  # noqa: E402
 import procs  # noqa: E402
 
 ESTOP_ACTIVE = ("stopping", "holding", "failed")
+# the two safety switches (2026-12-21): what is said while one is off
+TRACKING_OFF = "Tracking from this window is off: switch it on in the Robots panel"
+JOG_OFF = "Jog from this window is off: switch it on in the Robots panel"
+SWITCHES = ("tracking", "jog")
 
 
 def progress_path(log_path):
@@ -136,21 +150,27 @@ class Jog(object):
         self.last = None                     # how the last one ended: {"t", "robot", "why", "note"}
         self.ended = collections.OrderedDict()   # id -> why it ended (or was let go before it began): the last 200
         self.links = {}                      # robot -> links.Link: the worker's only
-        self.addr, self.why_off = {}, None
-        if not cmd.fake and not cmd.cfg.get("allow_jog", False):
-            self.why_off = "Jog from this window is off (allow_jog = false in view3d_config.toml)"
+        self.addr, self.cfg_why = {}, None       # cfg_why: why no jog whatever the switch says
         try:
             setup = links.Setup(cmd.cfg, port_setup=cmd.args.fake, require_local=bool(cmd.args.fake))
             self.addr = {r: setup.addr[r + ".RC"] for r in self.set["robots"] if r + ".RC" in setup.addr}
         except Exception as ex:
             cmd.log("jog: the robots' addresses cannot be read (%r)" % ex)
-            self.why_off = self.why_off or "No jog: the addresses of the robots cannot be read"
-        if not self.why_off and (not self.addr or not self.set["speeds"]):
-            self.why_off = "No jog: no robot or no speed for it in the config"
+            self.cfg_why = "No jog: the addresses of the robots cannot be read"
+        if not self.cfg_why and (not self.addr or not self.set["speeds"]):
+            self.cfg_why = "No jog: no robot or no speed for it in the config"
         self.state_url = "%s/api/frame" % cmd.origin
         threading.Thread(target=self._worker, daemon=True, name="jog").start()
 
     # ------------------------------------------------------------------ for the page and the other actions
+    @property
+    def why_off(self):
+        """Why the jog cannot be used now, or None: the switch first (2026-12-21: switched in the window), then the
+        config."""
+        if not self.cmd.switch_on("jog"):
+            return JOG_OFF
+        return self.cfg_why
+
     def allowed(self):
         return self.why_off is None
 
@@ -294,6 +314,8 @@ class Jog(object):
                 return self._refuse(b, self.ended[b["id"]])
             if self.live is not None:
                 return self._refuse(b, "Another jog is still on")
+        if self.why_off:                          # switched off since the request came in
+            return self._refuse(b, self.why_off)
         if self.cmd.busy_calls or self.cmd.preparing is not None:
             return self._refuse(b, "Another command from this window is still running")
         _, active, fresh = self.cmd._estop()
@@ -351,7 +373,9 @@ class Jog(object):
     def _watch_times(self):
         live = self.live
         now = time.monotonic()
-        if now - live["t_keep"] > self.set["hold_timeout"]:
+        if not self.cmd.switch_on("jog"):        # switched off while it began (set_switch ends one already going on)
+            self._end(None, "Jog switched off")
+        elif now - live["t_keep"] > self.set["hold_timeout"]:
             self._end(None, "no keep-alive from the page for %g s" % self.set["hold_timeout"])
         elif now - live["t0"] > self.set["max_hold"]:
             self._end(None, "held for %g s: press again" % self.set["max_hold"])
@@ -481,10 +505,51 @@ class Command:
         self.run = None                      # {"star", "started", "log", "exit", "why"}
         self.state_path = os.path.join(self.logs, links.run_file(args.fake))
         self.busy_calls = 0                  # Track and Stop under way (2026-12-20): no jog begins meanwhile
+        # the two safety switches (2026-12-21): from the config at every start (false: off), then only from the window
+        self.sw_lock = threading.Lock()
+        self.switches = {"tracking": self.fake or bool(self.cfg.get("allow_tracking", False)),
+                         "jog": self.fake or bool(self.cfg.get("allow_jog", False))}
+        self.sw_changed = threading.Event()
         self.jog = Jog(self)
         self.last_pressed = self._estop()[0]
         self._find_earlier_run()
         threading.Thread(target=self._watch_estop, daemon=True, name="estop watch").start()
+        threading.Thread(target=self._tell_state, daemon=True, name="switches to the state program").start()
+
+    # ------------------------------------------------------------------ the two safety switches (2026-12-21)
+    def switch_on(self, name):
+        with self.sw_lock:
+            return bool(self.switches.get(name))
+
+    def get_switches(self):
+        with self.sw_lock:
+            return dict(self.switches)
+
+    def set_switch(self, name, on):
+        """Switched in the window. Off for the jog lets go of a jog going on before it answers."""
+        with self.sw_lock:
+            was = self.switches[name]
+            self.switches[name] = on
+        self.log("switch %s %s in the window%s" % (name, "ON" if on else "OFF", "" if was != on else " (it already was)"))
+        self.sw_changed.set()
+        if name == "jog" and not on and self.jog.live is not None:
+            self.jog.end("Jog switched off")
+        return self.get_switches()
+
+    def _tell_state(self):
+        """The switches to the state program, every second and at once on a change, so that its card agrees. It takes
+        them only from a command program of its own mode (live or test) and forgets them after a few seconds without."""
+        url = "%s/api/switches" % self.origin
+        while True:
+            self.sw_changed.clear()
+            body = dict(self.get_switches(), token=self.token, mode="test" if self.fake else "live")
+            try:
+                req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
+                                             headers={"Content-Type": "application/json"})
+                urllib.request.urlopen(req, timeout=1.0).read()
+            except Exception:
+                pass                              # the state program not there (yet): the next second
+            self.sw_changed.wait(1.0)
 
     # ------------------------------------------------------------------ the log
     def log(self, text):
@@ -578,8 +643,8 @@ class Command:
             self._calls(-1)
 
     def _track(self, ra, dec, name):
-        if not self.fake and not self.cfg.get("allow_tracking", False):
-            return False, "Tracking from this window is off (allow_tracking = false in view3d_config.toml)"
+        if not self.switch_on("tracking"):
+            return False, TRACKING_OFF
         if not self.action.acquire(blocking=False):
             return False, "Another command from this window is still running"
         try:
@@ -610,7 +675,7 @@ class Command:
                     self.preparing["phase"] = "stopping the old star"
                     out.write("== star_to_fibre.py stop (switching from another star) ==\n")
                     out.flush()
-                    r = subprocess.run([self.python, "-u", self.tool, "stop"], stdout=out, stderr=subprocess.STDOUT, env=self._env(),
+                    r = subprocess.run([self.python, "-u", self.tool, "stop"], stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, env=self._env(),
                                        timeout=120, creationflags=procs.NO_WINDOW)
                     self.log("switching stars: star_to_fibre.py stop ended with %s" % r.returncode)
                     if r.returncode != 0:
@@ -622,6 +687,9 @@ class Command:
                 # the panel's file a little late (a busy computer): give it up to 3 s more before refusing
                 time.sleep(0.2)
                 pressed1, active1, fresh1 = self._estop()
+            if not self.switch_on("tracking"):     # 2026-12-21: switched off while it was being prepared
+                self.log("track %s not started: tracking was switched off while it was being prepared" % name)
+                return False, "Not started: tracking was switched off while it was being prepared"
             if self.cancel.is_set() or active1 or not fresh1 or pressed1 != pressed0:
                 why = ("stopped from the window" if not (active1 or pressed1 != pressed0) else "emergency stop pressed") \
                     if fresh1 else "the panel stopped running"
@@ -710,7 +778,7 @@ class Command:
                 out.write("\n== star_to_fibre.py %s (Stop button) ==\n" % " ".join(what))
                 out.flush()
                 try:
-                    code = subprocess.run([self.python, "-u", self.tool] + what, stdout=out, stderr=subprocess.STDOUT,
+                    code = subprocess.run([self.python, "-u", self.tool] + what, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
                                           env=self._env(), timeout=120, creationflags=procs.NO_WINDOW).returncode
                 except subprocess.TimeoutExpired:
                     code = "timed out"
@@ -738,7 +806,7 @@ class Command:
         return {"running": self.busy(), "preparing": prep and prep["phase"], "star": (prep or run or {}).get("star"),
                 "started": run and run["started"], "exit": run and run["exit"], "why": run and run["why"], "last": last,
                 "progress": progress,
-                "mode": "test" if self.fake else "live", "allow_tracking": self.fake or bool(self.cfg.get("allow_tracking", False)),
+                "mode": "test" if self.fake else "live", "allow_tracking": self.switch_on("tracking"), "switches": self.get_switches(),
                 "stop_robots": self.stop_robots(), "jog": self.jog.status()}
 
 
@@ -822,12 +890,29 @@ def make_app(cmd):
             return bad
         return reply(cmd.status())
 
+    async def switch(request):
+        """2026-12-21: a safety switch, from the window. On only with "confirmed": true (the page's dialog)."""
+        body, bad = await guard(request)
+        if bad:
+            return bad
+        name, on = body.get("name"), body.get("on")
+        if name not in SWITCHES or not isinstance(on, bool):
+            cmd.log("switch refused: bad request %r %r" % (name, on))
+            return reply({"ok": False, "message": "bad switch"}, 400)
+        if on and body.get("confirmed") is not True:
+            cmd.log("switch %s on refused: not confirmed" % name)
+            return reply({"ok": False, "message": "Not confirmed", "switches": cmd.get_switches()})
+        import asyncio
+        sw = await asyncio.get_running_loop().run_in_executor(None, cmd.set_switch, name, on)
+        return reply({"ok": True, "message": ("Switched on" if on else "Switched off"), "switches": sw})
+
     a = web.Application()
     a.router.add_post("/track", track)
     a.router.add_post("/stop", stop)
     a.router.add_post("/jog", jog)
     a.router.add_post("/jog_stop", jog_stop)
     a.router.add_post("/status", status)
+    a.router.add_post("/switch", switch)
     return a
 
 
@@ -840,8 +925,9 @@ def main(argv=None):
     args = p.parse_args(argv)
     cmd = Command(args)
     port = args.port or int(cmd.cfg.get("ports", {}).get("command", 8772))
-    cmd.log("command program started (%s), http://127.0.0.1:%d; jog %s" % (
-        "SIMULATED robots" if cmd.fake else "the robots", port, "on" if cmd.jog.allowed() else "off: " + cmd.jog.why_off))
+    cmd.log("command program started (%s), http://127.0.0.1:%d; tracking switch %s; jog %s" % (
+        "SIMULATED robots" if cmd.fake else "the robots", port, "on" if cmd.switch_on("tracking") else "off",
+        "on" if cmd.jog.allowed() else "off: " + cmd.jog.why_off))
     # 2026-12-20: closing, a jog going on is let go (zero velocity). SIGINT and SIGTERM end web.run_app (aiohttp's own
     # handlers), then the finally below; atexit for any other way out; Ctrl+Break on Windows (SIGBREAK) directly.
     # Killed outright (Windows: terminate(), the task manager) nothing runs here: start_view.py asks /jog_stop first.

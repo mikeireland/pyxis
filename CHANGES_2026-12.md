@@ -795,7 +795,7 @@ and moving it must not end the run. What stood in the way, and what changed:
   - lifted or tipped, its robot controller stops tracking by itself (accelerometer readings that cannot be true, 7m). Once its
     LEDs have stood still for 10 s, the run solves a star image (refusing more than `--max-turn`), levels it, turns it to the
     star again and goes on. Lifted earlier, while it still turns to the star (the LEDs cannot tell then), the same once its
-    roll and pitch have stood still (within 1°) for 10 s; at most 5 times;
+    roll and pitch have stood still (within 1°) for 10 s; at most 10 times (5 until 21 December);
   - stopped by somebody (Stop, `stop_STprocess`, `RC.stop`: no fault), it is left standing and the run ends, saying so: whoever
     stopped it wanted it to stop. Another fault ends the run too.
 - Lost LEDs counted as "aligned": without both LEDs the server answers angles 0, 0 and -1, -1 mm, which is within 5 mm. Now ignored.
@@ -967,6 +967,85 @@ Tested offline only (simulated robots; not on the real robots), all of it on Lin
 
 To use it: `git pull` on the control PC, close the Robot View and open it again. Nothing on the robots.
 
+## 7s. Robot View: the two safety switches are in the window (21 December)
+
+Shan did not want to edit `view3d_config.toml` to switch on "Track this star" or the jog. They are now two buttons in
+the Robots panel: "Track: OFF/ON" beside the panel's title and "Jog: OFF/ON" beside "Move Sinistra" (中文: 跟踪：关/开,
+点动：关/开). Nothing else about what the robots may do has changed.
+
+- Off every time the view is opened: `view_command.py` holds them in memory only and starts them from `allow_tracking`
+  and `allow_jog` of the config, which stay `false` (`--fake`, the dry run and the tests: on, as before).
+- Switching one on opens a dialog that says what it lets the robots do and asks to check that nobody and nothing is in
+  the way and that the emergency stop is at hand. Cancel has the focus (Enter and Esc cancel, so does a click beside
+  it); "Switch on" can be pressed only after 0.6 s. Off is one click, no question.
+- `POST /switch {"name": "tracking"|"jog", "on", "confirmed"}`: on is refused without `"confirmed": true`; every switch
+  is in `logs/view_command_<date>.log`. Jog off lets go of a jog going on (zero velocity, as a release), also one that
+  was just beginning. Tracking off refuses every new Track and one being prepared is not started; a run already going
+  on goes on (Stop ends it). Stop needs no switch.
+- The command program sends the switches to the state program every second (`POST /api/switches`, with the token; it
+  takes them only from a command program of its own mode, live or test, and forgets them 5 s after the last), so the
+  card's check says "Tracking from this window is off: switch it on in the Robots panel" and hides Track.
+
+Tested offline only (simulated robots, Linux in the cloud): `tests/test_switches.py` (new, 72 checks: the command
+program, the jog switched off while held, a live command program starting with both off and its robot control getting
+nothing until the jog is switched on, the page in English and Chinese with real mouse and key events, layout at
+1366 x 768); TEST_RESULTS.
+
+Also in 7s, from the first use on the laptop (21 December):
+- The Robots panel lay 42 px over the view buttons' panel at the top left (window 1366 x 697, maximised), was cut off
+  and could not be moved. It now goes just under that panel, down to the camera strip, or past it to the bottom of the
+  window when it needs the room (the camera strip then moves to its right); in a window lower still it scrolls, Stop
+  all at its top. Its title line drags it anywhere in the window (kept in that browser); a double click puts it back.
+  `tests/test_panel_layout.py` (new, 86 checks): 1920 x 1080, 1366 x 768, 1366 x 697, 1366 x 650, 1280 x 600,
+  1100 x 520, both languages, the drag with real mouse events.
+- Navis's star tracker picture (3072 x 2048) takes some 0.55 s, more than the 0.5 s `slow_s` of all cameras, so
+  `view_cams.py` slowed it down to one picture in 30 s. It has `slow_s = 1.5` of its own now (`[cams.Navis_ST]`), and
+  no camera is asked again sooner than its last reply took (busy at most half the time). `tests/test_cams_slow.py`
+  (new, 10 checks): 0.6 s replies: a picture every 2.0 s, not slowed; 1.2 s: every 2.7 s, not slowed; 2 s: slowed.
+- On Windows, Track from a dry run never started: `dry_run.py` waits for Enter on its input, a pipe in the tests, and
+  the guard (`track_guard.py`) inherited that pipe and hung as Python started, so `star_to_fibre.py` was never run
+  (already so on master 49370b6). Nothing the view starts gets its input any more (`procs.popen`, `view_command.py`'s
+  `star_to_fibre.py stop`, `start_view.py`, `dry_run.py`: `stdin=DEVNULL`).
+
+## 7t. star_to_fibre.py: interrupted after the deputy is in place, the run tries again by itself (21 December)
+
+Asked by Shan. Until now a robot lifted or bumped while it turned to the star was turned to it again at most 5 times,
+and an interruption later on (the pupil alignment, the spiral search, the fine lock, the fibre) ended the run: the same
+command, or Track in the Robot View, had to be given again by hand.
+
+**`tools/night/star_to_fibre.py`**:
+- `LIFTS_MAX` 5 -> 10: lifted while it turns to the star (also each new turn after a lift while the deputy is put in
+  place), at most 10 times.
+- From the pupil alignment on, these no longer end the run (new exception `Interrupted`): a robot lifted or tipped
+  (accelerometer fault), the alignment not converging in 5 minutes, the search failing (the star lost, the deputy not
+  tracking, the plate solver silent too long) or not starting, all rings searched without the star (clouds?), the fine
+  lock not locked in 90 s or not switched on, the fibre scan with no light or failing, and any of these four steps not
+  right just after it was done. The search, the fine lock and the fibre scan now also watch both robots every second
+  (`still_tracking`, as the alignment did): a lift is noticed within 3 s, a Stop too.
+- Then (`Night.recover`): a robot that somebody stopped (not tracking, no fault, for 3 s) or one with another fault still
+  ends the run at once, as before. Otherwise: the deputy's pupil alignment is stopped (also when Navis was lifted: its
+  camera measures the LEDs), the search and the fine lock too when the step was the search or later; a lifted robot is
+  waited for until it stands still for 10 s (at most `--place-wait`); 5 s later the steps are done again from `--from`.
+  Each step looks first at how things are now, so what is still right is skipped and what the interruption undid is
+  done again. Nothing aligns the deputy before both robots track again and its LEDs stand still (`place`).
+- At most `--recover` times (default 10; 0: as before) and for at most 60 minutes from the first interruption; then the
+  run ends as before, saying so. Steps that need people (the legs at their end, a target too low, more than
+  `--max-turn` to turn, the state machine or the search server silent, no LEDs within `--place-wait`) still end it.
+- `--progress`: `wait: "recover"` with `recover: {n, max, step, why}`.
+
+**Robot View (`tools/view3d/web/js/pick.js`)**: the bar at the bottom says "被打断了：…。程序自动重来（第 n 次，最多 10 次）。
+别碰机器人。" while it does.
+
+Tested offline only (simulated robots), on Linux: `sim/test_chain.py recover` (new, 24 checks, all pass): Sinistra lifted
+while the fine lock holds the star (the run stops the alignment within 5 s, no alignment step moves it while it does not
+track, it tracks again, and the run goes on to the fibre by itself, 83 % of the light in); the star hidden from the FI camera for 100 s
+(a cloud) while the fine lock starts (the run tries again and goes on to the fibre); Navis lifted during the pupil
+alignment (Sinistra's alignment stopped, both track again, aligned again, on to the search); with `--recover 1` a second
+interruption ends the run; Sinistra stopped by somebody during the search ends the run at once, no try again, it is left
+standing.
+
+To use it: `git pull` on the control PC (the Robot View starts `star_to_fibre.py` from there). Nothing on the robots.
+
 ## 8. Still open / not verified
 
 - The closed loop ran on Navis and Sinistra on 9 December with proportional gains only. The PI loop of 7j has
@@ -984,8 +1063,8 @@ To use it: `git pull` on the control PC, close the Robot View and open it again.
 - 7q (nothing pushes a stopped deputy) needs `fsm.py` on Navis pulled and restarted. Until then the new GUI's Stop stops
   the alignment through the old state machine's `stop_CMalign`, but a panel's stop, `RC.stop`, `stop_STprocess` or a lift
   leave it pushing the deputy (a run of the new `star_to_fibre.py` stops it after some 3 s).
-- 7r: the Robot View's jog has not moved a real robot yet; it stays off (`allow_jog = false`) until it is switched on
-  for a first try at 1 mm/s. The Stop of one robot has not been used on the real robots either.
+- 7r: the Robot View's jog has not moved a real robot yet; it is off until it is switched on in the window (7s) for a
+  first try at 1 mm/s. The Stop of one robot has not been used on the real robots either.
 
 ## Checklist for the next motion / on-sky test
 

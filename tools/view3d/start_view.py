@@ -3,8 +3,9 @@ and opens the page in its own Chrome window. Closing that window ends all three;
 started goes on under its guard (track_guard.py), which still ends it on an emergency stop. (Double-click the
 'Robot View' icon.)
 
-    pythonw start_view.py                     the robots: reads them; the command program refuses everything unless
-                                              allow_tracking = true in view3d_config.toml
+    pythonw start_view.py                     the robots: reads them; the command program refuses Track and the jog
+                                              until they are switched on in the window (Robots panel, Safety
+                                              switches: off at every start); Stop always
     python start_view.py --fake PORT_SETUP    a simulated Pyxis (tests): state and camera programs only
     python start_view.py --replay FILE        a recording or a night made from logs: the state program only
     --no-window                               do not open Chrome (tests)
@@ -54,8 +55,8 @@ class Child:
         out = open(os.path.join(self.logs, "%s_%s.txt" % (self.name, time.strftime("%Y-%m-%d"))), "a", encoding="utf-8")
         out.write("\n== %s started %s ==\n" % (self.name, time.strftime("%H:%M:%S")))
         out.flush()
-        self.proc = subprocess.Popen(self.args, cwd=HERE, env=self.env, stdout=out, stderr=subprocess.STDOUT,
-                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        self.proc = subprocess.Popen(self.args, cwd=HERE, env=self.env, stdin=subprocess.DEVNULL, stdout=out,
+                                     stderr=subprocess.STDOUT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         into_job(self.proc)
 
     def keep(self):

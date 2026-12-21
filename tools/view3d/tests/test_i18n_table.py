@@ -50,7 +50,7 @@ SAMPLES = [
     "below the horizon", "lower than 55° (Navis tilts at most 35°; tracking needs 45°)", "Sinistra: pointing unknown",
     "Navis turns +12°, then tilts -3°", "Navis turns +12°, then tilts -3°; Sinistra turns -4°, then tilts +1°",
     # checks.py: card
-    "Tracking from this window is on", "Tracking from this window is off (allow_tracking = false)",
+    "Tracking from this window is on", "Tracking from this window is off: switch it on in the Robots panel",
     "TEST: no tracking from here", "REPLAY: no tracking from here",
     "Panel running, emergency stop not pressed", "Emergency stop pressed",
     "Fresh readings from Navis and Sinistra", "No fresh reading from Navis, Sinistra",
@@ -82,7 +82,7 @@ SAMPLES = [
     "Another tracking command is running", "Track Test star.", "Track alf Eri.",
     "This stops tracking alf Eri. Alignment, search and injection start again from the beginning. Then track Test star.",
     # view_command.py, the page's own message list
-    "Tracking from this window is off (allow_tracking = false in view3d_config.toml)",
+    "Not started: tracking was switched off while it was being prepared",
     "Another command from this window is still running", "The panel is not running",
     "The state program does not answer the checks (timed out)", "The state program runs in replay mode, not test",
     "Not allowed: Panel not running: the emergency stop is not at hand; Sinistra turns 50° (at most 45°)",
@@ -95,7 +95,8 @@ SAMPLES = [
     # view_command.py: Stop of one robot and the jog (2026-12-20), and the Robots panel's own reasons
     "bad robot", "bad jog", "Moving", "Released", "Stopped Sinistra", "Stopped Navis", "Sinistra stopped from the window",
     "Navis stopped from the window", "Not started: Sinistra stopped from the window while it was being prepared",
-    "Jog from this window is off (allow_jog = false in view3d_config.toml)",
+    "Jog from this window is off: switch it on in the Robots panel",
+    "Switched on", "Switched off", "Not confirmed", "bad switch", "Jog switched off",
     "No jog: the addresses of the robots cannot be read", "No jog: no robot or no speed for it in the config",
     "Another jog is still on", "Emergency stop pressed", "Not connected",
     "Sinistra's robot control does not answer", "Sinistra's robot control did not answer the jog command",

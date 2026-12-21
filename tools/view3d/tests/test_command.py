@@ -8,7 +8,7 @@
     to move Sinistra into its box (it starts out of the camera's view); once it is there, alignment, search, fine
     lock and fibre follow by themselves, and star_to_fibre.py ends with 0
   - the command program refuses: a wrong token, a wrong origin, a second command while one runs, the panel not
-    running, an emergency stop, an old reading, a star out of reach; and in live mode with allow_tracking = false
+    running, an emergency stop, an old reading, a star out of reach; and in live mode with the tracking switch off
   - the Stop button (a normal stop) runs star_to_fibre.py stop, and the robots stop tracking
   - an emergency stop pressed on the panel ends the program the command program started within 1 s
 """
@@ -90,7 +90,7 @@ def main():
         r = post(cport, "track", star, "http://evil.example", token)
         ok(not r["ok"] and "origin" in r["message"], "a wrong origin: %s" % r["message"])
         r = post(lport, "track", star, origin, token)
-        ok(not r["ok"] and "allow_tracking = false" in r["message"], "live mode, allow_tracking false: %s" % r["message"])
+        ok(not r["ok"] and r["message"] == "Tracking from this window is off: switch it on in the Robots panel", "live mode, tracking switch off (as it starts): %s" % r["message"])
         from sky import Site
         site = Site.from_config(fakes.CFG)
         a_ra, a_dec = site.radec(40.0, 180.0, time.time())
