@@ -53,7 +53,8 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 def child(name, args, env):
     out = open(os.path.join(LOGS, "dry_run_%s.txt" % name), "w", encoding="utf-8")
-    p = subprocess.Popen(args, cwd=HERE, env=env, stdout=out, stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
+    p = subprocess.Popen(args, cwd=HERE, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                         creationflags=NO_WINDOW)     # not this console's input (2026-12-21: it waits for Enter on it)
     procs.put_in(JOB, p)
     return p
 

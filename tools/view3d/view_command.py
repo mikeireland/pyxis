@@ -675,7 +675,7 @@ class Command:
                     self.preparing["phase"] = "stopping the old star"
                     out.write("== star_to_fibre.py stop (switching from another star) ==\n")
                     out.flush()
-                    r = subprocess.run([self.python, "-u", self.tool, "stop"], stdout=out, stderr=subprocess.STDOUT, env=self._env(),
+                    r = subprocess.run([self.python, "-u", self.tool, "stop"], stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, env=self._env(),
                                        timeout=120, creationflags=procs.NO_WINDOW)
                     self.log("switching stars: star_to_fibre.py stop ended with %s" % r.returncode)
                     if r.returncode != 0:
@@ -778,7 +778,7 @@ class Command:
                 out.write("\n== star_to_fibre.py %s (Stop button) ==\n" % " ".join(what))
                 out.flush()
                 try:
-                    code = subprocess.run([self.python, "-u", self.tool] + what, stdout=out, stderr=subprocess.STDOUT,
+                    code = subprocess.run([self.python, "-u", self.tool] + what, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
                                           env=self._env(), timeout=120, creationflags=procs.NO_WINDOW).returncode
                 except subprocess.TimeoutExpired:
                     code = "timed out"

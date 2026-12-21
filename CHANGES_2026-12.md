@@ -1002,6 +1002,10 @@ Also in 7s, from the first use on the laptop (21 December):
   `view_cams.py` slowed it down to one picture in 30 s. It has `slow_s = 1.5` of its own now (`[cams.Navis_ST]`), and
   no camera is asked again sooner than its last reply took (busy at most half the time). `tests/test_cams_slow.py`
   (new, 10 checks): 0.6 s replies: a picture every 2.0 s, not slowed; 1.2 s: every 2.7 s, not slowed; 2 s: slowed.
+- On Windows, Track from a dry run never started: `dry_run.py` waits for Enter on its input, a pipe in the tests, and
+  the guard (`track_guard.py`) inherited that pipe and hung as Python started, so `star_to_fibre.py` was never run
+  (already so on master 49370b6). Nothing the view starts gets its input any more (`procs.popen`, `view_command.py`'s
+  `star_to_fibre.py stop`, `start_view.py`, `dry_run.py`: `stdin=DEVNULL`).
 
 ## 7t. star_to_fibre.py: interrupted after the deputy is in place, the run tries again by itself (21 December)
 

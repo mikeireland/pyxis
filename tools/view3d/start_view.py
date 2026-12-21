@@ -55,8 +55,8 @@ class Child:
         out = open(os.path.join(self.logs, "%s_%s.txt" % (self.name, time.strftime("%Y-%m-%d"))), "a", encoding="utf-8")
         out.write("\n== %s started %s ==\n" % (self.name, time.strftime("%H:%M:%S")))
         out.flush()
-        self.proc = subprocess.Popen(self.args, cwd=HERE, env=self.env, stdout=out, stderr=subprocess.STDOUT,
-                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        self.proc = subprocess.Popen(self.args, cwd=HERE, env=self.env, stdin=subprocess.DEVNULL, stdout=out,
+                                     stderr=subprocess.STDOUT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         into_job(self.proc)
 
     def keep(self):
